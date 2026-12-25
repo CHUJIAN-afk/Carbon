@@ -5,7 +5,8 @@
   "plugin": "first.carbon.compat.ItemPhysicPlugin",
   "compatibilityLevel": "JAVA_17",
   "client": [
-    "ItemPhysicRendererMixin"
+    "ItemPhysicRendererMixin",
+    "PhysicsModRendererMixin"
   ],
   "refmap": "carbon.refmap.json"
 }

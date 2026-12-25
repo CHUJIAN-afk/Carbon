@@ -32,9 +32,9 @@ public final class ClientEvents {
         ModLoadingContext.get().registerExtensionPoint(ConfigScreenHandler.ConfigScreenFactory.class,
                 () -> new ConfigScreenHandler.ConfigScreenFactory((minecraft, parent) -> new ItemConfigScreen(parent)));
         FMLJavaModLoadingContext.get().getModEventBus().addListener((RegisterClientReloadListenersEvent event) ->
-                event.registerReloadListener((ResourceManagerReloadListener) manager -> { Carbon.Client.IRIS.invalidate(); Carbon.Client.RENDERER.invalidate(); Carbon.Client.DROPPED_RENDERER.invalidate(); }));
-        MinecraftForge.EVENT_BUS.addListener((ClientPlayerNetworkEvent.LoggingOut event) -> { Carbon.Client.RENDERER.invalidate(); Carbon.Client.DROPPED_RENDERER.invalidate(); });
-        MinecraftForge.EVENT_BUS.addListener((GameShuttingDownEvent event) -> { Carbon.Client.RENDERER.invalidate(); Carbon.Client.DROPPED_RENDERER.invalidate(); });
+                event.registerReloadListener((ResourceManagerReloadListener) manager -> { Carbon.Client.IRIS.invalidate(); Carbon.Client.PHYSICS.clearCache(); Carbon.Client.RENDERER.invalidate(); Carbon.Client.DROPPED_RENDERER.invalidate(); }));
+        MinecraftForge.EVENT_BUS.addListener((ClientPlayerNetworkEvent.LoggingOut event) -> { Carbon.Client.PHYSICS.clearCache(); Carbon.Client.RENDERER.invalidate(); Carbon.Client.DROPPED_RENDERER.invalidate(); });
+        MinecraftForge.EVENT_BUS.addListener((GameShuttingDownEvent event) -> { Carbon.Client.PHYSICS.clearCache(); Carbon.Client.RENDERER.invalidate(); Carbon.Client.DROPPED_RENDERER.invalidate(); });
         MinecraftForge.EVENT_BUS.addListener((net.minecraftforge.event.TickEvent.RenderTickEvent event) -> {
             if (event.phase == net.minecraftforge.event.TickEvent.Phase.START) {
                 Carbon.Client.IRIS.beginFrame();
@@ -56,6 +56,18 @@ public final class ClientEvents {
                         .then(literal("enabled").then(argument("enabled", BoolArgumentType.bool()).executes(context -> {
                             Carbon.CONFIG.enabled.set(BoolArgumentType.getBool(context, "enabled"));
                             Carbon.CONFIG.spec.save();
+                            return 1;
+                        })))
+                        .then(literal("full").then(argument("enabled", BoolArgumentType.bool()).executes(context -> {
+                            Carbon.CONFIG.fullDroppedItemBatching.set(BoolArgumentType.getBool(context, "enabled"));
+                            Carbon.CONFIG.spec.save();
+                            Carbon.Client.DROPPED_RENDERER.sceneDirty = true;
+                            return 1;
+                        })))
+                        .then(literal("physics").then(argument("enabled", BoolArgumentType.bool()).executes(context -> {
+                            Carbon.CONFIG.dedicatedItemPhysics.set(BoolArgumentType.getBool(context, "enabled"));
+                            Carbon.CONFIG.spec.save();
+                            Carbon.Client.DROPPED_RENDERER.sceneDirty = true;
                             return 1;
                         })))
                         .then(literal("stats").executes(context -> {

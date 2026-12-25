@@ -17,6 +17,16 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 @Pseudo
 @Mixin(targets = {"team.creative.itemphysiclite.ItemPhysicLite", "team.creative.itemphysic.client.ItemPhysicClient"}, remap = false)
 public abstract class ItemPhysicRendererMixin {
+    // 专用物理化开关开启时直接在入口拦截，跳过原模组全部 CPU 变换与副本循环。
+    @Inject(method = "render(Lnet/minecraft/world/entity/item/ItemEntity;FFLcom/mojang/blaze3d/vertex/PoseStack;Lnet/minecraft/client/renderer/MultiBufferSource;ILnet/minecraft/client/renderer/entity/ItemRenderer;Lnet/minecraft/util/RandomSource;)Z",
+            at = @At("HEAD"), cancellable = true, require = 0)
+    private static void carbon$dedicated(ItemEntity entity, float yaw, float partialTick, PoseStack pose, MultiBufferSource buffers, int light,
+                                         ItemRenderer renderer, RandomSource random, CallbackInfoReturnable<Boolean> ci) {
+        if (Carbon.Client.DROPPED_RENDERER.submitDedicated(entity, 1, partialTick, pose, buffers, light)) {
+            ci.setReturnValue(true);
+        }
+    }
+
     @Inject(method = "render(Lnet/minecraft/world/entity/item/ItemEntity;FFLcom/mojang/blaze3d/vertex/PoseStack;Lnet/minecraft/client/renderer/MultiBufferSource;ILnet/minecraft/client/renderer/entity/ItemRenderer;Lnet/minecraft/util/RandomSource;)Z",
             at = @At(value = "INVOKE", target = "Lcom/mojang/blaze3d/vertex/PoseStack;mulPose(Lorg/joml/Quaternionf;)V", ordinal = 0, remap = true), cancellable = true, require = 0)
     private static void carbon$rest(ItemEntity entity, float yaw, float partialTick, PoseStack pose, MultiBufferSource buffers, int light,

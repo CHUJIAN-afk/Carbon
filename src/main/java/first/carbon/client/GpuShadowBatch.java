@@ -44,6 +44,7 @@ final class GpuShadowBatch implements AutoCloseable {
     private int uploadedCount;
     private boolean dirty;
     int count;
+    int retainedCount;
     boolean flushed;
 
     GpuShadowBatch(int program) {

@@ -24,22 +24,25 @@ public final class ItemConfigScreen extends Screen {
 
     @Override
     protected void init() {
-        var settings = List.of(Carbon.CONFIG.enabled, Carbon.CONFIG.optimizeDroppedItems, Carbon.CONFIG.optimizeGuiItems);
-        String[] names = {"enabled", "optimizeDroppedItems", "optimizeGuiItems"};
+        var settings = List.of(Carbon.CONFIG.enabled, Carbon.CONFIG.optimizeDroppedItems,
+                Carbon.CONFIG.fullDroppedItemBatching, Carbon.CONFIG.dedicatedItemPhysics, Carbon.CONFIG.optimizeGuiItems);
+        String[] names = {"enabled", "optimizeDroppedItems", "fullDroppedItemBatching", "dedicatedItemPhysics", "optimizeGuiItems"};
+        int top = Math.max(48, height / 2 - 84);
         for (int i = 0; i < settings.size(); i++) {
             var setting = settings.get(i);
             String key = names[i];
             addRenderableWidget(CycleButton.onOffBuilder(setting.get())
                     .withTooltip(value -> Tooltip.create(Component.translatable("carbon.configuration." + key + ".tooltip")))
-                    .create(width / 2 - 110, height / 2 - 60 + i * 24, 220, 20,
+                    .create(width / 2 - 110, top + i * 24, 220, 20,
                             Component.translatable("carbon.configuration." + key), (button, value) -> {
                                 setting.set(value);
                                 Carbon.CONFIG.spec.save();
+                                Carbon.Client.PHYSICS.clearCache();
                                 Carbon.Client.RENDERER.invalidate();
                                 Carbon.Client.DROPPED_RENDERER.invalidate();
                             }));
         }
-        var generic = addRenderableWidget(new EditBox(font, width / 2 - 110, height / 2 + 12, 220, 20,
+        var generic = addRenderableWidget(new EditBox(font, width / 2 - 110, top + 120, 220, 20,
                 Component.translatable("carbon.configuration.genericDroppedItems")));
         generic.setMaxLength(1024);
         generic.setHint(Component.literal("minecraft:stick, examplemod:*"));
@@ -61,7 +64,7 @@ public final class ItemConfigScreen extends Screen {
                 Carbon.Client.DROPPED_RENDERER.invalidate();
             }
         });
-        var budget = addRenderableWidget(new AbstractSliderButton(width / 2 - 110, height / 2 + 36, 220, 20,
+        var budget = addRenderableWidget(new AbstractSliderButton(width / 2 - 110, top + 144, 220, 20,
                 Component.translatable("carbon.configuration.cacheUpdateBudgetMs").append(": " + Carbon.CONFIG.cacheUpdateBudgetMs.get() + " ms"),
                 Carbon.CONFIG.cacheUpdateBudgetMs.get() / 20) {
             @Override
@@ -77,7 +80,7 @@ public final class ItemConfigScreen extends Screen {
         });
         budget.setTooltip(Tooltip.create(Component.translatable("carbon.configuration.cacheUpdateBudgetMs.tooltip")));
         addRenderableWidget(Button.builder(CommonComponents.GUI_DONE, button -> onClose())
-                .bounds(width / 2 - 110, height / 2 + 64, 220, 20).build());
+                .bounds(width / 2 - 110, top + 170, 220, 20).build());
     }
 
     @Override

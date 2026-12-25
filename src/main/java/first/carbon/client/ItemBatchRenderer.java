@@ -495,6 +495,8 @@ public final class ItemBatchRenderer {
 
     public interface ComponentVersion {
         int imo$version();
+        void imo$track();
+        boolean imo$tracked();
     }
 
     public interface FoilState {
