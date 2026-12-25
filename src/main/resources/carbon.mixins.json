@@ -5,25 +5,22 @@
   "compatibilityLevel": "JAVA_25",
   "client": [
     "ItemEntityCacheMixin",
-    "EntityCullingCaptureMixin",
-    "EntityCullingVisibilityMixin",
-    "EntitySceneMixin",
-    "ItemStackSceneMixin",
+    "ItemEntityRenderStateMixin",
+    "ItemEntityRendererMixin",
+    "EntityRenderDispatcherMixin",
+    "EntityRendererMixin",
     "LevelRendererMixin",
     "PatchedDataComponentMapMixin",
     "GlBufferAccessor",
     "ItemStateMixin",
     "ItemModelResolverMixin",
-    "ClientLevelMixin",
-    "ClientChunkCacheMixin",
     "ItemFeatureRendererMixin",
     "ItemStackFoilMixin",
     "ShadowFeatureRendererMixin",
     "GlStateManagerMixin",
     "GlCommandEncoderMixin",
     "RenderTypeAccessor",
-    "RenderSetupAccessor",
-    "IrisShadowRendererMixin"
+    "RenderSetupAccessor"
   ],
   "injectors": {
     "defaultRequire": 1

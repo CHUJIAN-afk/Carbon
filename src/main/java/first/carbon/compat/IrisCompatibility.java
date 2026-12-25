@@ -28,7 +28,7 @@ import static org.lwjgl.opengl.GL43.*;
 // 通过原生 RenderPass 保留 Iris 通道状态，仅替换物品的实例变换。
 public final class IrisCompatibility {
     private boolean checked, ready, active, blocked;
-    private MethodHandle enabled, pipelineGetter, shadowPass, shadowView, getLevel, setLevel, overrideShaders, getEntity, setEntity, getItem, setItem, getBlock, setBlock, setSubmit;
+    private MethodHandle enabled, pipelineGetter, shadowPass, getLevel, setLevel, overrideShaders, getEntity, setEntity, getItem, setItem, getBlock, setBlock, setSubmit;
     private Object pipeline, settings, itemEntityId;
     private Method entityIds;
     private final Map<Integer, List<Stage>> sources = new ConcurrentHashMap<>();
@@ -50,7 +50,6 @@ public final class IrisCompatibility {
                 Object manager = Class.forName("net.irisshaders.iris.Iris").getMethod("getPipelineManager").invoke(null);
                 pipelineGetter = lookup.unreflect(manager.getClass().getMethod("getPipelineNullable")).bindTo(manager);
                 shadowPass = lookup.unreflect(Class.forName("net.irisshaders.iris.shadows.ShadowRenderingState").getMethod("areShadowsCurrentlyBeingRendered"));
-                shadowView = lookup.unreflectGetter(Class.forName("net.irisshaders.iris.shadows.ShadowRenderer").getField("MODELVIEW"));
                 Class<?> immediate = Class.forName("net.irisshaders.iris.vertices.ImmediateState");
                 getLevel = lookup.unreflectGetter(immediate.getField("isRenderingLevel"));
                 setLevel = lookup.unreflectSetter(immediate.getField("isRenderingLevel"));
@@ -114,11 +113,6 @@ public final class IrisCompatibility {
         return allowed;
     }
 
-    public org.joml.Matrix4fc shadowView() {
-        try { return (org.joml.Matrix4fc) shadowView.invoke(); }
-        catch (Throwable exception) { throw new IllegalStateException(exception); }
-    }
-
     public void captureProgram(int program) {
         int[] shaders = new int[glGetProgrami(program, GL_ATTACHED_SHADERS)];
         glGetAttachedShaders(program, new int[1], shaders);
@@ -180,7 +174,8 @@ public final class IrisCompatibility {
     }
 
     public void draw(RenderType type, GpuBuffer vertices, int vertexBuffer, int indexBuffer, VertexFormat format, int indices,
-                     int instances, int instanceBuffer, int mode, Vector3f camera, float clock, float scale, Vector3f center, Vector3f halfSize) {
+                     int count, int copies, float[] offsets, int instanceBuffer) {
+        int mode = offsets == null ? 0 : 1;
         RenderSetup setup = ((RenderTypeAccess) type).carbon$setup();
         var transforms = RenderSystem.getDynamicUniforms().writeTransform(RenderSystem.getModelViewMatrix(), new Vector4f(1), new Vector3f(), ((RenderSetupAccess) (Object) setup).carbon$textureTransform().getMatrix());
         var target = type.outputTarget().getRenderTarget();
@@ -189,7 +184,7 @@ public final class IrisCompatibility {
         var autoIndices = RenderSystem.getSequentialBuffer(VertexFormat.Mode.QUADS);
         var elements = autoIndices.getBuffer(indices);
         var textures = setup.getTextures();
-        current = new Draw(vertexBuffer, indexBuffer, format, indices, instances, instanceBuffer, mode, camera, clock, scale, center, halfSize);
+        current = new Draw(vertexBuffer, indexBuffer, format, indices, count, copies, offsets, instanceBuffer, mode);
         try (var pass = RenderSystem.getDevice().createCommandEncoder().createRenderPass(() -> "Carbon Iris items", color, OptionalInt.empty(), depth, OptionalDouble.empty())) {
             pass.setPipeline(type.pipeline());
             RenderSystem.bindDefaultUniforms(pass);
@@ -199,6 +194,14 @@ public final class IrisCompatibility {
             var scissor = RenderSystem.getScissorStateForRenderTypeDraws();
             if (scissor.enabled()) pass.enableScissor(scissor.x(), scissor.y(), scissor.width(), scissor.height());
             for (var entry : textures.entrySet()) pass.bindTexture(entry.getKey(), entry.getValue().textureView(), entry.getValue().sampler());
+            if (!textures.containsKey("Sampler1")) {
+                pass.bindTexture("Sampler1", net.minecraft.client.Minecraft.getInstance().gameRenderer.overlayTexture().getTextureView(),
+                        RenderSystem.getSamplerCache().getClampToEdge(com.mojang.blaze3d.textures.FilterMode.LINEAR));
+            }
+            if (!textures.containsKey("Sampler2")) {
+                pass.bindTexture("Sampler2", net.minecraft.client.Minecraft.getInstance().gameRenderer.lightmap(),
+                        RenderSystem.getSamplerCache().getClampToEdge(com.mojang.blaze3d.textures.FilterMode.LINEAR));
+            }
             pass.drawIndexed(0, 0, indices, 1);
         } finally { current = null; }
     }
@@ -222,12 +225,10 @@ public final class IrisCompatibility {
                     FloatBuffer floats = memory.mallocFloat(16);
                     IntBuffer integers = memory.mallocInt(16);
                     for (Uniform uniform : program.uniforms) uniform.copy(source, floats, integers);
-                    glUniform3f(program.camera, draw.camera.x, draw.camera.y, draw.camera.z);
-                    glUniform1f(program.clock, draw.clock);
-                    glUniform1f(program.scale, draw.scale);
-                    glUniform3f(program.center, draw.center.x, draw.center.y, draw.center.z);
-                    glUniform3f(program.halfSize, draw.halfSize.x, draw.halfSize.y, draw.halfSize.z);
-                    glUniform1i(program.flat, 1);
+                    if (draw.offsets != null) {
+                        glUniform1i(program.copies, draw.copies);
+                        glUniform3fv(program.offsets, draw.offsets);
+                    }
                     int vertexArray = program.vaos.get(draw.vertexBuffer);
                     if (vertexArray == 0) {
                         vertexArray = glGenVertexArrays();
@@ -259,12 +260,13 @@ public final class IrisCompatibility {
                         glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, draw.indexBuffer);
                     } else glBindVertexArray(vertexArray);
                     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, program.binding, draw.instanceBuffer);
-                    glDrawElementsInstanced(GL_TRIANGLES, draw.indices, GL_UNSIGNED_INT, 0, draw.instances);
+                    int total = draw.count * draw.copies;
+                    glDrawElementsInstanced(GL_TRIANGLES, draw.indices, GL_UNSIGNED_INT, 0, total);
                     draws++;
                     if (shadowPass()) {
                         shadowDraws++;
-                        shadowInstances += draw.instances;
-                    } else mainInstances += draw.instances;
+                        shadowInstances += total;
+                    } else mainInstances += total;
                 } finally {
                     if (previous != 0 && size > 0) glBindBufferRange(GL_SHADER_STORAGE_BUFFER, program.binding, previous, start, size);
                     else glBindBufferBase(GL_SHADER_STORAGE_BUFFER, program.binding, previous);
@@ -300,11 +302,11 @@ public final class IrisCompatibility {
     public interface RenderTypeAccess { RenderSetup carbon$setup(); }
     public interface RenderSetupAccess { net.minecraft.client.renderer.rendertype.TextureTransform carbon$textureTransform(); }
     private record Stage(int type, String text) { }
-    private record Draw(int vertexBuffer, int indexBuffer, VertexFormat format, int indices, int instances, int instanceBuffer, int mode,
-                        Vector3f camera, float clock, float scale, Vector3f center, Vector3f halfSize) { }
+    private record Draw(int vertexBuffer, int indexBuffer, VertexFormat format, int indices, int count, int copies, float[] offsets,
+                        int instanceBuffer, int mode) { }
 
     private static final class Program implements AutoCloseable {
-        private final int id, binding, camera, clock, scale, center, halfSize, flat;
+        private final int id, binding, copies, offsets;
         private final List<Uniform> uniforms = new ArrayList<>();
         private final Int2IntOpenHashMap vaos = new Int2IntOpenHashMap();
 
@@ -412,8 +414,8 @@ public final class IrisCompatibility {
             } catch (Throwable exception) {
                 glDeleteProgram(id);throw exception;
             } finally { if (vertex != 0) glDeleteShader(vertex); }
-            camera = glGetUniformLocation(id, "carbonCamera");clock = glGetUniformLocation(id, "carbonClock");scale = glGetUniformLocation(id, "carbonScale");
-            center = glGetUniformLocation(id, "carbonCenter");halfSize = glGetUniformLocation(id, "carbonHalfSize");flat = glGetUniformLocation(id, "carbonFlat");
+            copies = glGetUniformLocation(id, "carbonCopies");
+            offsets = glGetUniformLocation(id, "carbonOffsets[0]");
         }
 
         @Override

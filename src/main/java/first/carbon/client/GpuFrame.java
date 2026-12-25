@@ -2,13 +2,16 @@ package first.carbon.client;
 
 import com.mojang.blaze3d.opengl.GlSampler;
 import com.mojang.blaze3d.opengl.GlTexture;
+import com.mojang.blaze3d.pipeline.RenderTarget;
 import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.blaze3d.textures.FilterMode;
 import net.minecraft.client.Minecraft;
 import net.minecraft.resources.Identifier;
 import org.lwjgl.system.MemoryStack;
+
 import java.nio.ByteBuffer;
 import java.nio.IntBuffer;
+
 import static org.lwjgl.opengl.GL33.*;
 
 // 独立绘制后恢复原生状态，避免干扰新版 RenderPipeline 的状态缓存。
@@ -37,10 +40,18 @@ final class GpuFrame implements AutoCloseable {
     private final long[] sharedStarts, sharedSizes;
 
     GpuFrame(int target) {
-        this(target, false);
+        this(target, false, null);
     }
 
     GpuFrame(int target, boolean shared) {
+        this(target, shared, null);
+    }
+
+    GpuFrame(int target, RenderTarget overrideTarget) {
+        this(target, false, overrideTarget);
+    }
+
+    private GpuFrame(int target, boolean shared, RenderTarget overrideTarget) {
         sharedBuffers = shared ? new int[2] : null;
         sharedStarts = shared ? new long[2] : null;
         sharedSizes = shared ? new long[2] : null;
@@ -64,12 +75,14 @@ final class GpuFrame implements AutoCloseable {
             samplers[unit] = glGetInteger(GL_SAMPLER_BINDING);
         }
         var minecraft = Minecraft.getInstance();
-        var renderTarget = minecraft.getMainRenderTarget();
-        var color = RenderSystem.outputColorTextureOverride != null ? RenderSystem.outputColorTextureOverride.texture() : renderTarget.getColorTexture();
-        var depth = RenderSystem.outputDepthTextureOverride != null ? RenderSystem.outputDepthTextureOverride.texture() : renderTarget.getDepthTexture();
+        var renderTarget = overrideTarget != null ? overrideTarget : minecraft.getMainRenderTarget();
+        var color = overrideTarget != null ? renderTarget.getColorTexture()
+                : RenderSystem.outputColorTextureOverride != null ? RenderSystem.outputColorTextureOverride.texture() : renderTarget.getColorTexture();
+        var depth = overrideTarget != null ? renderTarget.getDepthTexture()
+                : RenderSystem.outputDepthTextureOverride != null ? RenderSystem.outputDepthTextureOverride.texture() : renderTarget.getDepthTexture();
         glBindFramebuffer(GL_DRAW_FRAMEBUFFER, target);
         glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, ((GlTexture) color).glId(), 0);
-        glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, ((GlTexture) depth).glId(), 0);
+        glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, depth != null ? ((GlTexture) depth).glId() : 0, 0);
         glDrawBuffer(GL_COLOR_ATTACHMENT0);
         glViewport(0, 0, color.getWidth(0), color.getHeight(0));
         glEnable(GL_DEPTH_TEST);

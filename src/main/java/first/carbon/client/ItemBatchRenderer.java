@@ -2,480 +2,345 @@ package first.carbon.client;
 
 import com.mojang.blaze3d.opengl.GlTexture;
 import com.mojang.blaze3d.systems.RenderSystem;
+import com.mojang.blaze3d.vertex.PoseStack;
 import first.carbon.Carbon;
 import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap;
-import it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap;
-import net.minecraft.client.Camera;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
-import net.minecraft.client.renderer.culling.Frustum;
-import net.minecraft.client.renderer.entity.ItemEntityRenderer;
-import net.minecraft.client.renderer.entity.state.ItemClusterRenderState;
-import net.minecraft.client.renderer.item.ItemStackRenderState;
+import net.minecraft.client.renderer.entity.state.EntityRenderState;
+import net.minecraft.client.renderer.entity.state.ItemEntityRenderState;
+import net.minecraft.client.renderer.feature.ItemFeatureRenderer;
+import net.minecraft.client.renderer.rendertype.TextureTransform;
 import net.minecraft.client.renderer.state.level.CameraRenderState;
-import net.minecraft.core.BlockPos;
-import net.minecraft.util.LightCoordsUtil;
-import net.minecraft.util.Mth;
-import net.minecraft.world.entity.Entity;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.tags.ItemTags;
 import net.minecraft.world.entity.item.ItemEntity;
-import net.minecraft.world.item.ItemDisplayContext;
 import net.minecraft.world.item.ItemStack;
-import net.minecraft.world.level.LightLayer;
+import net.minecraft.world.item.Items;
 import net.minecraft.world.phys.Vec3;
-import net.neoforged.fml.ModList;
-import org.joml.Matrix4f;
 import org.lwjgl.opengl.GL;
 import org.lwjgl.system.MemoryStack;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
-import java.util.*;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+
 import static org.lwjgl.opengl.GL33.*;
 
 public final class ItemBatchRenderer {
     private final Logger logger = LoggerFactory.getLogger("Carbon");
-    private final Int2ObjectOpenHashMap<List<GpuItemBatch>> buckets = new Int2ObjectOpenHashMap<>();
-    private final IdentityHashMap<Class<?>, Boolean> dynamicFoil = new IdentityHashMap<>();
-    private final Long2IntOpenHashMap lightCells = new Long2IntOpenHashMap();
-    private final BlockPos.MutableBlockPos lightPosition = new BlockPos.MutableBlockPos();
-    private final List<Entity> remaining = new ArrayList<>();
-    private final List<Entity> shadowRemaining = new ArrayList<>();
-    private final List<ItemEntity> updateQueue = new ArrayList<>();
-    private Set<ItemEntity> remainingItems = Collections.newSetFromMap(new IdentityHashMap<>());
-    private Set<ItemEntity> updateRemainingItems = Collections.newSetFromMap(new IdentityHashMap<>());
-    private final Matrix4f visibilityMatrix = new Matrix4f(), sceneMatrix = new Matrix4f();
-    private Entity sceneCameraEntity;
-    private boolean updating, updateStationary, updateTickStable, sceneTickStable;
-    private int updateIndex, updateInstances, updateCollected;
-    private double updateDistanceMargin;
-    private long sceneFoilTick;
-    private final Matrix4f transform = new Matrix4f();
+    private final Int2ObjectOpenHashMap<List<GpuDroppedItemBatch>> buckets = new Int2ObjectOpenHashMap<>();
     private ClientLevel level;
-    private Vec3 camera = Vec3.ZERO, sceneCamera = Vec3.ZERO;
-    private Frustum frustum;
-    private float partialTick, clock;
-    private int ticks, frame, program, entityProgram, preparedProgram, framebuffer;
-    private volatile int generation;
-    private volatile boolean bypassEntityCulling;
-    public volatile boolean entityCullingCaptureHook, entityCullingVisibilityHook;
-    private int irisGeneration;
-    private double originX, originY, originZ;
-    private GpuInstanceProcessor processor;
-    private GpuShadowBatch shadows;
-    private boolean active, failed, reused, stationary, sceneValid, sceneShadows, sceneSkip;
-    private boolean shadowCollected, shadowFlushed;
-    private long sceneTick, builds, reuses;
-    private int sceneSkyDarken, sceneRenderDistance;
-    private double sceneDistanceMargin, sceneViewScale, sceneEntityDistance;
-    private int sceneEntityCount, sceneInstances, sceneCollected;
-    public volatile boolean sceneDirty = true;
-    public volatile boolean blockCacheDirty = true;
-    public long cacheUpdateNs;
-    public int pendingUpdates, updatedEntities;
-    boolean physics;
-    private boolean dedicated;
-    public boolean capturing;
-    private List<?> sceneEntities;
-    public int instances, collected, drawCalls, cacheMisses, shadowInstances, shadowDrawCalls;
-    public long uploadedBytes, modelBytes;
+    private List<? extends String> genericItems = List.of();
+    int frame;
+    private int foilTick, generation, program, framebuffer;
+    private int irisGeneration = -1;
+    private boolean active, failed;
+    boolean capturing;
+    private long budget;
+    public ItemEntityRenderState current;
+    public int instances, collected, parents, drawCalls, cacheMisses, outlineDraws, reusedBatches, reusedPoses;
+    public long uploadedBytes, modelBytes, cacheUpdateNs;
 
-    public void beginFrame(Camera camera, Frustum frustum, float partialTick) {
-        Carbon.IRIS.beginFrame();
-        if (irisGeneration != Carbon.IRIS.generation) {
-            clear();
-            Carbon.GENERIC.invalidate();
-            irisGeneration = Carbon.IRIS.generation;
-        }
-        var minecraft = Minecraft.getInstance();
-        boolean entityCulling = ModList.get().isLoaded("entityculling");
-        boolean requested = Carbon.CONFIG.optimizeDroppedItems.get() && (!entityCulling
-                || Carbon.CONFIG.skipEntityCullingForBatchedItems.get() && entityCullingCaptureHook && entityCullingVisibilityHook);
-        boolean physical = requested && Carbon.CONFIG.physicalDroppedItems.get();
-        if (physics != physical || dedicated != requested) { clear(); physics = physical; dedicated = requested; }
-        Vec3 position = camera.position();
-        if (level != minecraft.level || Math.abs(position.x - originX) > 1024 || Math.abs(position.y - originY) > 1024 || Math.abs(position.z - originZ) > 1024) {
+    public void beginFrame() {
+        Minecraft minecraft = Minecraft.getInstance();
+        boolean enabled = Carbon.CONFIG.enabled.get() && Carbon.CONFIG.optimizeDroppedItems.get() && Carbon.IRIS.canInstance();
+        var generic = Carbon.CONFIG.genericDroppedItems.get();
+        if (level != minecraft.level || irisGeneration != Carbon.IRIS.generation || !genericItems.equals(generic) || !enabled && program != 0) {
             clear();
             level = minecraft.level;
-            originX = Math.floor(position.x / 256) * 256;
-            originY = Math.floor(position.y / 256) * 256;
-            originZ = Math.floor(position.z / 256) * 256;
+            irisGeneration = Carbon.IRIS.generation;
+            genericItems = List.copyOf(generic);
         }
-        this.camera = position;
-        this.frustum = frustum;
-        camera.getViewRotationProjectionMatrix(visibilityMatrix);
-        this.partialTick = partialTick;
-        ticks = (int) (level.getGameTime() % 24000);
-        clock = ticks + partialTick;
         frame++;
-        instances = collected = drawCalls = cacheMisses = shadowDrawCalls = 0;
+        instances = collected = parents = drawCalls = cacheMisses = outlineDraws = reusedBatches = reusedPoses = 0;
         uploadedBytes = modelBytes = cacheUpdateNs = 0;
-        updatedEntities = 0;
-        shadowCollected = shadowFlushed = false;
         active = false;
-        if (!failed && Carbon.IRIS.canInstance() && Carbon.CONFIG.enabled.get() && minecraft.getMainRenderTarget().getColorTexture() instanceof GlTexture && GL.getCapabilities().OpenGL33) {
+        if (enabled && !failed && level != null && minecraft.getMainRenderTarget().getColorTexture() instanceof GlTexture
+                && GL.getCapabilities().OpenGL33 && !Carbon.IRIS.shadowPass()) {
             if (program == 0) {
                 try {
-                    program = createProgram("instanced.vsh", "instanced.fsh");
-                    entityProgram = createProgram(physics ? "physics_instanced.vsh" : "entity_instanced.vsh", "instanced.fsh");
-                    shadows = new GpuShadowBatch(createProgram("shadow.vsh", "shadow.fsh"));
+                    program = createProgram("dropped_instanced.vsh", "dropped_instanced.fsh");
                     framebuffer = glGenFramebuffers();
-                    if (GL.getCapabilities().OpenGL43) {
-                        try {
-                            preparedProgram = createProgram(physics ? "physics_prepared.vsh" : "entity_prepared.vsh", "instanced.fsh");
-                            processor = new GpuInstanceProcessor(physics);
-                        } catch (Exception exception) {
-                            logger.warn("Using vertex animation", exception);
-                        }
-                    }
-                    logger.info("GPU item instancing ready: {}", glGetString(GL_RENDERER));
+                    logger.info("GPU item instancing ready: {} / {}", glGetString(GL_RENDERER), glGetString(GL_VERSION));
                 } catch (Exception exception) {
                     clear();
                     failed = true;
-                    logger.error("Keeping vanilla item rendering", exception);
+                    logger.error("Dropped item instancing unavailable; retaining standard rendering", exception);
                 }
             }
             active = !failed && program != 0;
-        }
-        bypassEntityCulling = entityCulling && dedicated && active;
-        boolean shadowOption = minecraft.options.entityShadows().get() && !Carbon.IRIS.active();
-        boolean skip = Carbon.CONFIG.skipVisibilityChecks.get();
-        if (updating && (!position.equals(sceneCamera) || !visibilityMatrix.equals(sceneMatrix))) sceneDirty = true;
-        reused = active && dedicated && skip == sceneSkip && sceneValid && stationary && !sceneDirty && !blockCacheDirty
-                && (skip || position.equals(sceneCamera) && visibilityMatrix.equals(sceneMatrix))
-                && level.getSkyDarken() == sceneSkyDarken && minecraft.getCameraEntity() == sceneCameraEntity
-                && (sceneTickStable || level.getGameTime() == sceneTick && minecraft.gui.getGuiTicks() == sceneFoilTick)
-                && level.getGameTime() / 24000 == sceneTick / 24000
-                && sceneEntityCount == level.getEntityCount() && Entity.getViewScale() == sceneViewScale
-                && minecraft.options.getEffectiveRenderDistance() == sceneRenderDistance
-                && minecraft.options.entityDistanceScaling().get() == sceneEntityDistance
-                && position.distanceToSqr(sceneCamera) < sceneDistanceMargin * sceneDistanceMargin && shadowOption == sceneShadows
-                && !level.getChunkSource().getLightEngine().hasLightWork() && !updating;
-        boolean retained = active && dedicated && sceneValid;
-        if (retained) {
-            instances = sceneInstances;
-            collected = sceneCollected;
-        }
-        if (blockCacheDirty) {
-            lightCells.clear();
-            lightCells.defaultReturnValue(-1);
-            if (shadows != null) shadows.receivers.clear();
-            blockCacheDirty = false;
-        } else if (shadows != null && level.getSkyDarken() != sceneSkyDarken) {
-            shadows.receivers.clear();
-        }
-        if (shadows != null) {
-            shadows.count = retained ? shadows.retainedCount : 0;
-            shadows.flushed = false;
-        }
-        shadowInstances = shadows == null ? 0 : shadows.count;
-        for (var bucket : buckets.values()) for (var batch : bucket) {
-            batch.count = retained && batch.entityBatch ? batch.retainedCount : 0;
-            batch.flushed = false;
-            batch.processed = false;
-            if (!retained) batch.physicsMoving = false;
-            if (batch.count > 0 || updating && batch.updateCount > 0) batch.lastFrame = frame;
+            foilTick = minecraft.gui.getGuiTicks();
+            budget = (long) (Carbon.CONFIG.cacheUpdateBudgetMs.get() * 1_000_000);
         }
     }
 
-    public boolean skipsEntityCulling(ItemEntity item) {
-        return bypassEntityCulling && ((EntityCacheAccess) item).imo$cache().entityCullingGeneration == generation;
+    // 只在物理模组已选中该实体且本 tick 的落地姿态稳定时复用。
+    public boolean resting(ItemEntityRenderState state, PoseStack.Pose input, int copies) {
+        if (!active || capturing || current != state || Carbon.IRIS.shadowPass()) return false;
+        var access = (RenderStateAccess) state;
+        ItemEntity entity = access.carbon$entity();
+        ItemStack stack = access.carbon$stack();
+        if (entity == null || entity.getClass() != ItemEntity.class || stack.isEmpty()) return false;
+        EntityCache cache = ((EntityCacheAccess) entity).carbon$cache();
+        boolean sameTick = cache.restTick == foilTick && cache.lastFrame == frame - 1 && cache.restAge == entity.tickCount;
+        cache.restTick = -1;
+        if (!entity.onGround()) return false;
+        int version = stack.getComponents() instanceof ComponentVersion components ? components.imo$version() : 0;
+        var identity = ((ItemStateAccess) state.item).imo$identity();
+        if (sameTick && cache.restPose != null && cache.generation == generation && cache.stack == stack && cache.batch != null
+                && !cache.batch.closed && cache.batch.model.equals(identity) && cache.copies == copies && cache.version == version
+                && cache.pitch == entity.getXRot() && cache.yaw == entity.getYRot()
+                && cache.input.pose().equals(input.pose()) && cache.input.normal().equals(input.normal())
+                && submit(state, cache.restPose, state.lightCoords, copies, cache.spreadX, cache.spreadY, cache.spreadZ, cache.spacing)) {
+            cache.restTick = foilTick;
+            reusedPoses++;
+            return true;
+        }
+        cache.pitch = entity.getXRot();
+        cache.yaw = entity.getYRot();
+        if (cache.input == null) cache.input = input.copy();
+        else {
+            cache.input.pose().set(input.pose());
+            cache.input.normal().set(input.normal());
+        }
+        cache.restAge = entity.tickCount;
+        cache.sampling = frame;
+        return false;
     }
 
-    public Iterable<Entity> collect(Iterable<Entity> entities) {
-        if (!active || !dedicated) return entities;
-        if ((entities instanceof List<?> || sceneEntities != null) && !entities.equals(sceneEntities)) {
-            reused = false;
-            updating = false;
-            updateQueue.clear();
+    // 每帧只接受通过上游筛选的实际提交，静止批次复用已上传的数据。
+    public boolean submit(ItemEntityRenderState state, PoseStack.Pose pose, int light, int copies,
+                          float spreadX, float spreadY, float spreadZ, float spacing) {
+        if (!active || capturing || !pose.pose().isAffine() || Carbon.IRIS.shadowPass()) return false;
+        var access = (RenderStateAccess) state;
+        ItemEntity entity = access.carbon$entity();
+        ItemStack stack = access.carbon$stack();
+        if (entity == null || entity.getClass() != ItemEntity.class || entity.level() != level || entity.isRemoved()
+                || stack.isEmpty() || state.item.isEmpty()) return false;
+        EntityCache cached = ((EntityCacheAccess) entity).carbon$cache();
+        int version = stack.getComponents() instanceof ComponentVersion components ? components.imo$version() : 0;
+        if (cached.stack != stack || cached.generation != generation || cached.version != version) {
+            if (level.getEntity(entity.getId()) != entity) return false;
+            cached.generation = generation;
+            cached.stack = stack;
+            cached.version = version;
+            cached.batch = null;
+            cached.excluded = stack.is(Items.TRIDENT) || stack.is(Items.SPYGLASS);
+            if (!genericItems.isEmpty()) {
+                var id = BuiltInRegistries.ITEM.getKey(stack.getItem());
+                cached.excluded |= genericItems.contains(id.toString()) || genericItems.contains(id.getNamespace() + ":*");
+            }
         }
-        if (reused) {
-            reuses++;
-            return remaining;
-        }
-        long start = System.nanoTime();
-        long budget = (long) (Carbon.CONFIG.cacheUpdateBudgetMs.get() * 1_000_000);
-        var minecraft = Minecraft.getInstance();
-        var dispatcher = minecraft.getEntityRenderDispatcher();
-        boolean starting = !updating;
-        boolean skip = updating ? sceneSkip : Carbon.CONFIG.skipVisibilityChecks.get();
-        boolean renderShadows = updating ? sceneShadows : minecraft.options.entityShadows().get() && !Carbon.IRIS.active();
-        boolean rendererChecked = false, standardRenderer = false;
-        if (starting) {
-            sceneEntities = entities instanceof List<?> list ? list : null;
-            updating = true;
-            updateIndex = updateInstances = updateCollected = 0;
-            updateStationary = updateTickStable = true;
-            updateDistanceMargin = Double.POSITIVE_INFINITY;
-            updateRemainingItems.clear();
-            sceneDirty = false;
-            for (Entity entity : entities) if (entity instanceof ItemEntity item) updateQueue.add(item);
-            sceneCamera = camera;
-            sceneCameraEntity = minecraft.getCameraEntity();
-            sceneMatrix.set(visibilityMatrix);
-            sceneViewScale = Entity.getViewScale();
-            sceneRenderDistance = minecraft.options.getEffectiveRenderDistance();
-            sceneEntityDistance = minecraft.options.entityDistanceScaling().get();
-            sceneSkyDarken = level.getSkyDarken();
-            sceneTick = level.getGameTime();
-            sceneFoilTick = minecraft.gui.getGuiTicks();
-            sceneEntityCount = level.getEntityCount();
-            sceneShadows = renderShadows;
-            sceneSkip = skip;
-        }
-        for (var bucket : buckets.values()) for (var batch : bucket) if (batch.entityBatch) {
-            if (starting) batch.updateCount = 0;
-            batch.swapUpdate();
-            if (starting) batch.physicsMoving = false;
-        }
-        if (starting) shadows.updateCount = 0;
-        shadows.swapUpdate();
-        instances = updateInstances;
-        collected = updateCollected;
-        while (updateIndex < updateQueue.size() && (budget == 0 || updatedEntities == 0 || System.nanoTime() - start < budget)) {
-            ItemEntity item = updateQueue.get(updateIndex++);
-            updatedEntities++;
-            boolean submitted = false;
-            if (item.isRemoved()) continue;
-            EntityCache cache = ((EntityCacheAccess) item).imo$cache();
-            if (bypassEntityCulling && cache.entityCullingGeneration == generation) cache.entityCullingGeneration = -1;
-            if (item.getClass() == ItemEntity.class && item != minecraft.getCameraEntity() && ((EntityCacheAccess) item).imo$eligible()) {
-                if (!rendererChecked) {
-                    standardRenderer = dispatcher.getRenderer(item).getClass() == ItemEntityRenderer.class;
-                    rendererChecked = true;
-                }
-                if (!standardRenderer) {
-                    updateRemainingItems.add(item);
-                    updateStationary = false;
-                    continue;
-                }
-                if (skip) {
-                    double size = item.getBoundingBox().getSize();
-                    if (Double.isNaN(size)) size = 1;
-                    updateDistanceMargin = Math.min(updateDistanceMargin, Math.abs(size * 64 * Entity.getViewScale() - item.position().distanceTo(camera)));
-                }
-                if (skip ? !item.shouldRender(camera.x, camera.y, camera.z)
-                        : !dispatcher.shouldRender(item, frustum, camera.x, camera.y, camera.z)) continue;
-                ItemStack stack = item.getItem();
-                if (cache.generation != generation || (cache.stack != stack || cache.version != ((ComponentVersion) stack.getComponents()).imo$version() || cache.dynamicFoil && cache.foil != ((FoilState) (Object) stack).imo$foil(minecraft.gui.getGuiTicks())) || cache.batch != null && cache.batch.closed) {
-                    cache.generation = generation;
-                    cache.stack = stack;
-                    cache.version = ((ComponentVersion) stack.getComponents()).imo$version();
-                    cache.foil = ((FoilState) (Object) stack).imo$foil(minecraft.gui.getGuiTicks());
-                    cache.dynamicFoil = !stack.has(net.minecraft.core.component.DataComponents.ENCHANTMENT_GLINT_OVERRIDE) && dynamicFoil.computeIfAbsent(stack.getItem().getClass(), type -> {
-                        try { return type.getMethod("isFoil", ItemStack.class).getDeclaringClass() != net.minecraft.world.item.Item.class; }
-                        catch (ReflectiveOperationException ignored) { return true; }
-                    });
-                    ItemStackRenderState state = new ItemStackRenderState();
-                    minecraft.getItemModelResolver().updateForNonLiving(state, stack, ItemDisplayContext.GROUND, item);
-                    var modelId = stack.get(net.minecraft.core.component.DataComponents.ITEM_MODEL);
-                    cache.batch = modelId != null && minecraft.getModelManager().getItemModel(modelId).getClass() == net.minecraft.client.renderer.item.CuboidItemModelWrapper.class
-                            ? find(stack, state, true) : null;
-                }
-                GpuItemBatch batch = cache.batch;
-                int copies = ItemClusterRenderState.getRenderedAmount(stack.getCount());
-                if (batch != null && !batch.flushed && batch.count + copies <= 65536) {
-                    ((ComponentVersion) stack.getComponents()).imo$track();
-                    Vec3 probe = item.getLightProbePosition(partialTick);
-                    lightPosition.set(Mth.floor(probe.x), Mth.floor(probe.y), Mth.floor(probe.z));
-                    long cell = lightPosition.asLong();
-                    int light = lightCells.get(cell);
-                    if (light == -1) {
-                        light = LightCoordsUtil.pack(level.getBrightness(LightLayer.BLOCK, lightPosition), level.getBrightness(LightLayer.SKY, lightPosition));
-                        lightCells.put(cell, light);
+        if (cached.excluded) return false;
+        boolean foil = ((FoilState) (Object) stack).imo$foil(foilTick);
+        if (foil && (stack.is(ItemTags.COMPASSES) || stack.is(Items.CLOCK))) return false;
+        boolean outline = state.outlineColor != 0;
+        var identity = ((ItemStateAccess) state.item).imo$identity();
+        if (cached.batch == null || cached.batch.closed || !cached.batch.model.equals(identity)
+                || cached.copies != copies || cached.spreadX != spreadX || cached.spreadY != spreadY
+                || cached.spreadZ != spreadZ || cached.spacing != spacing || cached.foil != foil || cached.outline != outline) {
+            int hash = ItemStack.hashItemAndComponents(stack);
+            List<GpuDroppedItemBatch> bucket = buckets.get(hash);
+            GpuDroppedItemBatch batch = null;
+            if (bucket != null) {
+                for (GpuDroppedItemBatch candidate : bucket) {
+                    if (candidate.model.equals(identity) && candidate.copies == copies
+                            && candidate.spreadX == spreadX && candidate.spreadY == spreadY && candidate.spreadZ == spreadZ
+                            && candidate.spacing == spacing && candidate.foil == foil && candidate.outline == outline
+                            && ItemStack.isSameItemSameComponents(candidate.stack, stack)) {
+                        batch = candidate;
+                        break;
                     }
-                    if (((EntityCacheAccess) item).imo$hasFire()) light = (light & 0xFFFF0000) | 240;
-                    if (physics && cache.motionTick != level.getGameTime()) {
-                        if (cache.motionTick != Long.MIN_VALUE) cache.roll = (cache.roll + cache.rate * Math.min(20, level.getGameTime() - cache.motionTick)) % (float) (Math.PI * 2);
-                        double dx = item.getX() - item.xOld, dy = item.getY() - item.yOld, dz = item.getZ() - item.zOld;
-                        double speed = dx * dx + dy * dy + dz * dz;
-                        cache.rate = !item.onGround() && speed > 1.0E-8 ? (float) Math.min(0.8, Math.sqrt(speed) * 4) : 0;
-                        if (item.isInWater()) cache.rate *= 0.35f;
-                        if (item.isInLava()) cache.rate *= 0.15f;
-                        if (item.onGround() && !batch.gui3d) cache.roll = 0;
-                        cache.motionTick = level.getGameTime();
-                    }
-                    batch.addEntity((float) (Mth.lerp(partialTick, item.xOld, item.getX()) - originX),
-                            (float) (Mth.lerp(partialTick, item.yOld, item.getY()) - originY) + (physics ? ((item.getId() * 0x9E3779B9) >>> 16) * (0.003f / 65535) : 0),
-                            (float) (Mth.lerp(partialTick, item.zOld, item.getZ()) - originZ), physics ? cache.roll : item.tickCount - (float) ticks,
-                            physics ? -item.getYRot() * Mth.DEG_TO_RAD : item.bobOffs, light, batch.extensions.shouldBobAsEntity(stack), batch.extensions.shouldSpreadAsEntity(stack), copies, cache.rate);
-                    batch.lastFrame = frame;
-                    instances += copies;
-                    collected++;
-                    submitted = true;
-                    if (bypassEntityCulling) cache.entityCullingGeneration = generation;
-                    cache.previousBuild = cache.sceneBuild;
-                    cache.sceneBuild = builds + 1;
-                    updateTickStable &= !cache.dynamicFoil;
-                    updateStationary &= item.xOld == item.getX() && item.yOld == item.getY() && item.zOld == item.getZ()
-                            && (!physics || cache.rate == 0)
-                            && batch.extensions == net.neoforged.neoforge.client.extensions.common.IClientItemExtensions.DEFAULT;
-                    if (renderShadows) shadows.add(item, partialTick, camera, originX, originY, originZ);
                 }
             }
-            if (!submitted) {
-                updateRemainingItems.add(item);
-                updateStationary = false;
-            }
-        }
-        updateInstances = instances;
-        updateCollected = collected;
-        pendingUpdates = updateQueue.size() - updateIndex;
-        updating = pendingUpdates > 0;
-        for (var bucket : buckets.values()) for (var batch : bucket) if (batch.entityBatch) {
-            if (updating) batch.swapUpdate();
-            else batch.retainedCount = batch.count;
-            if (batch.count > 0 || batch.updateCount > 0) batch.lastFrame = frame;
-        }
-        if (updating) shadows.swapUpdate();
-        else shadows.retainedCount = shadows.count;
-        shadowInstances = shadows.count;
-        if (updating) {
-            instances = sceneValid ? sceneInstances : 0;
-            collected = sceneValid ? sceneCollected : 0;
-        } else {
-            builds++;
-            sceneValid = true;
-            stationary = updateStationary;
-            sceneTickStable = updateTickStable;
-            sceneDistanceMargin = updateDistanceMargin;
-            sceneInstances = instances;
-            sceneCollected = collected;
-            Set<ItemEntity> previous = remainingItems;
-            remainingItems = updateRemainingItems;
-            updateRemainingItems = previous;
-            updateQueue.clear();
-        }
-        cacheUpdateNs = System.nanoTime() - start;
-        remaining.clear();
-        for (Entity entity : entities) if (!(entity instanceof ItemEntity) || remainingItems.contains(entity)) remaining.add(entity);
-        return remaining;
-    }
-
-    public Iterable<Entity> collectShadows(Iterable<Entity> entities) {
-        if (!active || !dedicated || !sceneValid || !Carbon.IRIS.canInstance()) return entities;
-        shadowCollected = true;
-        shadowRemaining.clear();
-        for (Entity entity : entities) {
-            boolean cached = false;
-            if (entity instanceof ItemEntity item) {
-                EntityCache cache = ((EntityCacheAccess) item).imo$cache();
-                cached = cache.generation == generation && (cache.sceneBuild == builds || cache.previousBuild == builds);
-            }
-            if (!cached) shadowRemaining.add(entity);
-        }
-        return shadowRemaining;
-    }
-
-    public void drawIrisShadows() {
-        if (shadowCollected && !shadowFlushed && Carbon.IRIS.shadowPass()) {
-            drawIris(Carbon.IRIS.shadowView(), camera, true);
-            shadowFlushed = true;
-        }
-    }
-
-    private void drawIris(org.joml.Matrix4fc matrix, Vec3 position, boolean shadow) {
-        var view = RenderSystem.getModelViewStack();
-        view.pushMatrix();
-        view.set(matrix);
-        try {
-            var offset = new org.joml.Vector3f((float) (position.x - originX), (float) (position.y - originY), (float) (position.z - originZ));
-            for (var bucket : buckets.values()) for (var batch : bucket) if (batch.count > 0 && !batch.flushed) {
-                Carbon.SODIUM.mark(batch.sprites);
-                uploadedBytes += batch.upload();
-                for (int pass = 0; pass < (batch.foil && !shadow ? 2 : 1); pass++) for (var mesh : batch.meshes) {
-                    var type = pass == 0 ? mesh.type : net.minecraft.client.renderer.feature.ItemFeatureRenderer.getFoilRenderType(mesh.type, true);
-                    Carbon.IRIS.draw(type, mesh.vertices, mesh.vertexBuffer, mesh.indexBuffer, mesh.format, mesh.indices,
-                            batch.count, batch.instanceBuffer, batch.physics ? 4 : 3, offset, clock, batch.groundScaleY, batch.center, batch.halfSize);
-                    if (!shadow) drawCalls++;
+            if (batch == null) {
+                if (budget > 0 && cacheUpdateNs >= budget) return false;
+                long start = System.nanoTime();
+                try {
+                    batch = new GpuDroppedItemBatch(stack, state.item, this, state.seed, copies, spreadX, spreadY, spreadZ, spacing, outline);
+                    buckets.computeIfAbsent(hash, key -> new ArrayList<>()).add(batch);
+                    modelBytes += batch.meshBytes;
+                    cacheMisses++;
+                } catch (IllegalArgumentException exception) {
+                    logger.debug("Retaining standard rendering for {}: {}", stack.getItem(), exception.getMessage());
+                } catch (RuntimeException exception) {
+                    logger.warn("Unable to cache dropped item {}", stack.getItem(), exception);
                 }
-                if (!shadow) batch.flushed = true;
+                cacheUpdateNs += System.nanoTime() - start;
             }
-        } finally { view.popMatrix(); }
-    }
-
-    private GpuItemBatch find(ItemStack stack, ItemStackRenderState state, boolean entity) {
-        if (stack.isEmpty() || state.isEmpty()) return null;
-        var identity = ((ItemStateAccess) state).imo$identity();
-        int hash = ItemStack.hashItemAndComponents(stack);
-        var bucket = buckets.computeIfAbsent(hash, key -> new ArrayList<>());
-        for (var batch : bucket) if (!batch.closed && batch.entityBatch == entity && batch.model.equals(identity) && ItemStack.isSameItemSameComponents(batch.stack, stack)) return batch;
-        try {
-            var batch = new GpuItemBatch(stack, state, this, entity, null);
-            bucket.add(batch);
-            cacheMisses++;
-            modelBytes += batch.meshBytes;
-            return batch;
-        } catch (RuntimeException exception) {
-            return null;
+            cached.copies = copies;
+            cached.spreadX = spreadX;
+            cached.spreadY = spreadY;
+            cached.spreadZ = spreadZ;
+            cached.spacing = spacing;
+            cached.foil = foil;
+            cached.outline = outline;
+            cached.batch = batch;
         }
+        GpuDroppedItemBatch batch = cached.batch;
+        if (batch == null || batch.lastFrame == frame && batch.count >= 65536) return false;
+        if (batch.lastFrame != frame) {
+            batch.lastFrame = frame;
+            batch.count = 0;
+        }
+        batch.add(pose, light, state.outlineColor);
+        cached.restTick = -1;
+        if (cached.sampling == frame && cached.pitch == entity.getXRot() && cached.yaw == entity.getYRot()) {
+            cached.sampling = -1;
+            cached.restTick = foilTick;
+            if (cached.restPose == null) cached.restPose = pose.copy();
+            else {
+                cached.restPose.pose().set(pose.pose());
+                cached.restPose.normal().set(pose.normal());
+            }
+        }
+        if (cached.lastFrame != frame) {
+            cached.lastFrame = frame;
+            collected++;
+        }
+        parents++;
+        instances += copies;
+        return true;
     }
 
     public void flush(CameraRenderState state) {
-        if (active) {
-            if (Carbon.IRIS.active()) {
-                drawIris(state.viewRotationMatrix, state.pos, false);
-            } else try (GpuFrame gpuFrame = new GpuFrame(framebuffer)) {
-                for (var bucket : buckets.values()) for (var batch : bucket) if (batch.count > 0 && !batch.flushed) {
-                    Carbon.SODIUM.mark(batch.sprites);
-                    uploadedBytes += batch.upload();
-                    batch.processed = batch.entityBatch && processor != null;
-                    if (batch.processed) processor.prepare(batch, clock);
-                    int drawProgram = batch.entityBatch ? batch.processed ? preparedProgram : entityProgram : program;
-                    uniforms(drawProgram, state);
-                    glUniform1f(glGetUniformLocation(drawProgram, "GroundScaleY"), batch.groundScaleY);
-                    if (batch.physics) {
-                        glUniform3f(glGetUniformLocation(drawProgram, "Center"), batch.center.x, batch.center.y, batch.center.z);
-                        glUniform3f(glGetUniformLocation(drawProgram, "HalfSize"), batch.halfSize.x, batch.halfSize.y, batch.halfSize.z);
-                        glUniform1i(glGetUniformLocation(drawProgram, "Flat"), 1);
-                    }
-                    for (int pass = 0; pass < (batch.foil ? 2 : 1); pass++) {
-                        glUniform1i(glGetUniformLocation(drawProgram, "GlintPass"), pass);
-                        if (pass != 0) {
-                            glEnable(GL_BLEND); glBlendFuncSeparate(GL_SRC_COLOR, GL_ONE, GL_ZERO, GL_ONE);
-                            glDepthMask(false); glDepthFunc(GL_EQUAL);
-                            try (MemoryStack memory = MemoryStack.stackPush()) { glUniformMatrix4fv(glGetUniformLocation(drawProgram, "TextureMat"), false, net.minecraft.client.renderer.rendertype.TextureTransform.GLINT_TEXTURING.getMatrix().get(memory.mallocFloat(16))); }
-                            glUniform1f(glGetUniformLocation(drawProgram, "GlintAlpha"), Minecraft.getInstance().options.glintStrength().get().floatValue());
+        if (active && !Carbon.IRIS.shadowPass()) {
+            active = false;
+            if (instances > 0) {
+                boolean hasOutlines = false;
+                if (Carbon.IRIS.active()) {
+                    var view = RenderSystem.getModelViewStack();
+                    int[] previous = Carbon.IRIS.capture(null);
+                    view.pushMatrix();
+                    view.set(state.viewRotationMatrix);
+                    try {
+                        for (var bucket : buckets.values()) {
+                            for (GpuDroppedItemBatch batch : bucket) {
+                                if (batch.lastFrame == frame) {
+                                    long uploaded = batch.upload();
+                                    uploadedBytes += uploaded;
+                                    if (uploaded == 0) reusedBatches++;
+                                    Carbon.SODIUM.mark(batch.sprites);
+                                    hasOutlines |= batch.outline;
+                                    for (int pass = 0; pass < (batch.foil ? 2 : 1); pass++) {
+                                        for (var mesh : batch.meshes) {
+                                            var type = pass == 0 ? mesh.type : ItemFeatureRenderer.getFoilRenderType(mesh.type, true);
+                                            Carbon.IRIS.draw(type, mesh.vertices, mesh.vertexBuffer, mesh.indexBuffer, mesh.format,
+                                                    mesh.indices, batch.count, batch.copies, batch.copyOffsets, batch.instanceBuffer);
+                                            drawCalls++;
+                                        }
+                                    }
+                                }
+                            }
                         }
-                        for (var mesh : batch.meshes) {
-                            if (mesh.cull) glEnable(GL_CULL_FACE); else glDisable(GL_CULL_FACE);
-                            gpuFrame.bindTexture(0, pass == 0 ? mesh.texture : net.minecraft.client.renderer.feature.ItemFeatureRenderer.ENCHANTED_GLINT_ITEM);
-                            mesh.bind();
-                            glDrawElementsInstanced(GL_TRIANGLES, mesh.indices, GL_UNSIGNED_INT, 0, batch.count);
-                            drawCalls++;
+                    } finally {
+                        view.popMatrix();
+                        Carbon.IRIS.restore(previous);
+                    }
+                } else {
+                    try (GpuFrame gpuFrame = new GpuFrame(framebuffer); MemoryStack memory = MemoryStack.stackPush()) {
+                        setCommonUniforms(state, memory);
+                        for (var bucket : buckets.values()) {
+                            for (GpuDroppedItemBatch batch : bucket) {
+                                if (batch.lastFrame == frame) {
+                                    long uploaded = batch.upload();
+                                    uploadedBytes += uploaded;
+                                    if (uploaded == 0) reusedBatches++;
+                                    Carbon.SODIUM.mark(batch.sprites);
+                                    hasOutlines |= batch.outline;
+                                    glUniform1i(glGetUniformLocation(program, "Copies"), batch.copies);
+                                    glUniform3fv(glGetUniformLocation(program, "Offsets[0]"), batch.copyOffsets);
+                                    for (int pass = 0; pass < (batch.foil ? 2 : 1); pass++) {
+                                        glUniform1i(glGetUniformLocation(program, "Pass"), pass);
+                                        if (pass != 0) {
+                                            glEnable(GL_BLEND);
+                                            glBlendFuncSeparate(GL_SRC_COLOR, GL_ONE, GL_ZERO, GL_ONE);
+                                            glDepthMask(false);
+                                            glDepthFunc(GL_EQUAL);
+                                            glUniformMatrix4fv(glGetUniformLocation(program, "TextureMat"), false,
+                                                    TextureTransform.GLINT_TEXTURING.getMatrix().get(memory.mallocFloat(16)));
+                                            glUniform1f(glGetUniformLocation(program, "GlintAlpha"), Minecraft.getInstance().options.glintStrength().get().floatValue());
+                                        }
+                                        for (var mesh : batch.meshes) {
+                                            if (mesh.cull) glEnable(GL_CULL_FACE); else glDisable(GL_CULL_FACE);
+                                            gpuFrame.bindTexture(0, pass == 0 ? mesh.texture : ItemFeatureRenderer.ENCHANTED_GLINT_ITEM);
+                                            glBindVertexArray(mesh.vao);
+                                            glDrawElementsInstanced(GL_TRIANGLES, mesh.indices, GL_UNSIGNED_INT, 0, batch.count * batch.copies);
+                                            drawCalls++;
+                                        }
+                                    }
+                                    glDisable(GL_BLEND);
+                                    glDepthMask(true);
+                                    glDepthFunc(GL_LEQUAL);
+                                }
+                            }
                         }
                     }
-                    glDisable(GL_BLEND); glDepthMask(true); glDepthFunc(GL_LEQUAL);
-                    batch.flushed = true;
                 }
-                if (shadows.count > 0) {
-                    uploadedBytes += shadows.draw(state, gpuFrame);
-                    shadowDrawCalls++;
+                if (hasOutlines) {
+                    var outlineTarget = Minecraft.getInstance().levelRenderer.entityOutlineTarget();
+                    if (outlineTarget != null && outlineTarget.getColorTexture() instanceof GlTexture) {
+                        try (GpuFrame gpuFrame = new GpuFrame(framebuffer, outlineTarget); MemoryStack memory = MemoryStack.stackPush()) {
+                            setCommonUniforms(state, memory);
+                            glUniform1i(glGetUniformLocation(program, "Pass"), 2);
+                            for (var bucket : buckets.values()) {
+                                for (GpuDroppedItemBatch batch : bucket) {
+                                    if (batch.lastFrame == frame && batch.outline) {
+                                        glUniform1i(glGetUniformLocation(program, "Copies"), batch.copies);
+                                        glUniform3fv(glGetUniformLocation(program, "Offsets[0]"), batch.copyOffsets);
+                                        for (var mesh : batch.meshes) {
+                                            if (mesh.cull) glEnable(GL_CULL_FACE); else glDisable(GL_CULL_FACE);
+                                            gpuFrame.bindTexture(0, mesh.texture);
+                                            glBindVertexArray(mesh.vao);
+                                            glDrawElementsInstanced(GL_TRIANGLES, mesh.indices, GL_UNSIGNED_INT, 0, batch.count * batch.copies);
+                                            drawCalls++;
+                                            outlineDraws++;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
-            active = false;
-            var iterator = buckets.values().iterator();
-            while (iterator.hasNext()) {
-                var bucket = iterator.next();
-                bucket.removeIf(batch -> {
-                    if (frame - batch.lastFrame > 300) { batch.close(); return true; }
-                    return false;
-                });
-                if (bucket.isEmpty()) iterator.remove();
+            if ((frame & 63) == 0) {
+                long allocated = 0;
+                int count = 0;
+                for (var bucket : buckets.values()) {
+                    for (GpuDroppedItemBatch batch : bucket) {
+                        allocated += batch.meshBytes + batch.capacity * (long) batch.instanceStride * 3;
+                        count++;
+                    }
+                }
+                var entries = buckets.values().iterator();
+                while (entries.hasNext()) {
+                    var bucket = entries.next();
+                    var iterator = bucket.iterator();
+                    while (iterator.hasNext()) {
+                        GpuDroppedItemBatch batch = iterator.next();
+                        if (frame - batch.lastFrame > 300 || batch.lastFrame != frame && (allocated > 67108864 || count > 256)) {
+                            allocated -= batch.meshBytes + batch.capacity * (long) batch.instanceStride * 3;
+                            count--;
+                            batch.close();
+                            iterator.remove();
+                        }
+                    }
+                    if (bucket.isEmpty()) entries.remove();
+                }
             }
         }
     }
 
-    static void uniforms(int program, CameraRenderState state) {
-        var renderer = Carbon.RENDERER;
+    private void setCommonUniforms(CameraRenderState state, MemoryStack memory) {
         glUseProgram(program);
-        try (MemoryStack memory = MemoryStack.stackPush()) {
-            glUniformMatrix4fv(glGetUniformLocation(program, "View"), false, state.viewRotationMatrix.get(memory.mallocFloat(16)));
-            glUniformMatrix4fv(glGetUniformLocation(program, "Projection"), false, state.projectionMatrix.get(memory.mallocFloat(16)));
-        }
-        glUniform3f(glGetUniformLocation(program, "Camera"), (float) (state.pos.x - renderer.originX), (float) (state.pos.y - renderer.originY), (float) (state.pos.z - renderer.originZ));
-        glUniform1f(glGetUniformLocation(program, "Clock"), renderer.clock);
-        glUniform1f(glGetUniformLocation(program, "GroundScaleY"), 0);
+        glUniformMatrix4fv(glGetUniformLocation(program, "View"), false, state.viewRotationMatrix.get(memory.mallocFloat(16)));
+        glUniformMatrix4fv(glGetUniformLocation(program, "Projection"), false, state.projectionMatrix.get(memory.mallocFloat(16)));
         glUniform1i(glGetUniformLocation(program, "Sampler0"), 0);
         glUniform1i(glGetUniformLocation(program, "Sampler2"), 2);
         glUniform4f(glGetUniformLocation(program, "ColorModulator"), 1, 1, 1, 1);
@@ -485,7 +350,6 @@ public final class ItemBatchRenderer {
         glUniform1f(glGetUniformLocation(program, "FogEnd"), fog.environmentalEnd);
         glUniform1f(glGetUniformLocation(program, "RenderFogStart"), fog.renderDistanceStart);
         glUniform1f(glGetUniformLocation(program, "RenderFogEnd"), fog.renderDistanceEnd);
-        glUniform1i(glGetUniformLocation(program, "FogShape"), 0);
     }
 
     int createProgram(String vertex, String fragment) throws Exception {
@@ -499,83 +363,82 @@ public final class ItemBatchRenderer {
                     glCompileShader(shader);
                     if (glGetShaderi(shader, GL_COMPILE_STATUS) == GL_FALSE) throw new IllegalStateException(glGetShaderInfoLog(shader));
                     glAttachShader(result, shader);
-                } finally { glDeleteShader(shader); }
+                } finally {
+                    glDeleteShader(shader);
+                }
             }
             glLinkProgram(result);
             if (glGetProgrami(result, GL_LINK_STATUS) == GL_FALSE) throw new IllegalStateException(glGetProgramInfoLog(result));
             int lighting = glGetUniformBlockIndex(result, "Lighting");
             if (lighting != GL_INVALID_INDEX) glUniformBlockBinding(result, lighting, 3);
             return result;
-        } catch (Exception exception) { glDeleteProgram(result); throw exception; }
+        } catch (Exception exception) {
+            glDeleteProgram(result);
+            throw exception;
+        }
     }
 
     public void invalidate() {
-        if (RenderSystem.isOnRenderThread()) clear(); else Minecraft.getInstance().execute(this::clear);
+        if (RenderSystem.isOnRenderThread()) clear();
+        else Minecraft.getInstance().execute(this::clear);
     }
 
     private void clear() {
-        active = false;
-        bypassEntityCulling = false;
+        active = failed = false;
+        current = null;
+        level = null;
         generation++;
-        for (var bucket : buckets.values()) for (var batch : bucket) batch.close();
+        for (var bucket : buckets.values()) for (GpuDroppedItemBatch batch : bucket) batch.close();
         buckets.clear();
-        if (shadows != null) shadows.close();
-        if (processor != null) processor.close();
         if (program != 0) glDeleteProgram(program);
-        if (entityProgram != 0) glDeleteProgram(entityProgram);
-        if (preparedProgram != 0) glDeleteProgram(preparedProgram);
         if (framebuffer != 0) glDeleteFramebuffers(framebuffer);
-        shadows = null;
-        processor = null;
-        program = entityProgram = preparedProgram = framebuffer = 0;
-        updateQueue.clear();
-        remaining.clear();
-        shadowRemaining.clear();
-        remainingItems.clear();
-        updateRemainingItems.clear();
-        lightCells.clear();
-        dynamicFoil.clear();
-        updating = false;
-        pendingUpdates = updateIndex = sceneInstances = sceneCollected = 0;
-        sceneCameraEntity = null;
-        blockCacheDirty = true;
-        sceneValid = false;
-        sceneEntities = null;
-        sceneDirty = true;
-        failed = false;
+        program = framebuffer = 0;
     }
 
     public String statistics() {
-        return String.format(Locale.ROOT, "%d instances (%d collected), %d instanced draws, %d shadow instances/%d shadow draws, %d new meshes, %d instance bytes/frame, %d mesh bytes/frame, %d scene builds/%d reuses, %d queued/%d updated, %.3f ms cache update", instances, collected, drawCalls, shadowInstances, shadowDrawCalls, cacheMisses, uploadedBytes, modelBytes, builds, reuses, pendingUpdates, updatedEntities, cacheUpdateNs / 1_000_000.0);
+        return String.format(Locale.ROOT, "%d instances (%d collected), %d poses, %d instanced draws, %d outline draws, %d unchanged batches, %d reused poses, %d new meshes, %d instance bytes/frame, %d mesh bytes/frame, %.3f ms mesh cache",
+                instances, collected, parents, drawCalls, outlineDraws, reusedBatches, reusedPoses, cacheMisses, uploadedBytes, modelBytes, cacheUpdateNs / 1_000_000.0);
     }
 
     public interface ComponentVersion {
         int imo$version();
-        void imo$track();
-        boolean imo$tracked();
     }
-    public interface FoilState { boolean imo$foil(int tick); }
-    public interface BufferAccess { int imo$handle(); }
+
+    public interface FoilState {
+        boolean imo$foil(int tick);
+    }
+
+    public interface BufferAccess {
+        int imo$handle();
+    }
+
     public interface EntityCacheAccess {
-        EntityCache imo$cache();
-        boolean imo$eligible();
-        boolean imo$hasFire();
-        void imo$invalidate();
+        EntityCache carbon$cache();
     }
+
+    public interface RenderStateAccess {
+        ItemEntity carbon$entity();
+        ItemStack carbon$stack();
+        void carbon$set(ItemEntity entity, ItemStack stack);
+    }
+
     public interface ItemStateAccess {
         ItemStack imo$stack();
         void imo$stack(ItemStack stack);
         List<Object> imo$identity();
     }
+
     public static final class EntityCache {
         private ItemStack stack;
-        private int version;
-        private boolean foil, dynamicFoil;
-        private GpuItemBatch batch;
-        private int generation = -1;
-        public volatile int entityCullingGeneration = -1;
-        private long motionTick = Long.MIN_VALUE;
-        private long sceneBuild, previousBuild;
-        private float roll, rate;
+        private GpuDroppedItemBatch batch;
+        private int version, generation, copies;
+        int lastFrame, shadowFrame;
+        float shadowRadius, shadowStrength, shadowEffectiveRadius;
+        Vec3 shadowPosition;
+        List<EntityRenderState.ShadowPiece> shadowPieces;
+        private boolean foil, outline, excluded;
+        private int sampling, restAge, restTick = -1;
+        private float pitch, yaw, spreadX, spreadY, spreadZ, spacing;
+        private PoseStack.Pose input, restPose;
     }
 }

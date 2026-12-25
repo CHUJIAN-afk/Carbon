@@ -1,7 +1,7 @@
 package first.carbon.client;
 
-import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.blaze3d.ProjectionType;
+import com.mojang.blaze3d.systems.RenderSystem;
 import first.carbon.Carbon;
 import it.unimi.dsi.fastutil.ints.IntArrayList;
 import it.unimi.dsi.fastutil.ints.IntList;
@@ -12,15 +12,14 @@ import net.minecraft.client.renderer.item.ItemStackRenderState;
 import net.minecraft.client.renderer.rendertype.TextureTransform;
 import net.minecraft.client.renderer.texture.OverlayTexture;
 import net.minecraft.client.resources.model.geometry.BakedQuad;
-import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.ItemDisplayContext;
-import net.minecraft.world.item.Items;
 import org.joml.Matrix4f;
 import org.lwjgl.opengl.GL;
 import org.lwjgl.system.MemoryStack;
 
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
 import static org.lwjgl.opengl.GL43.*;
@@ -45,7 +44,6 @@ public final class GenericItemRenderer {
                 && (RenderSystem.getProjectionType() != ProjectionType.ORTHOGRAPHIC || Carbon.CONFIG.optimizeGuiItems.get() && !Carbon.IRIS.active())
                 && Minecraft.getInstance().getMainRenderTarget().getColorTexture() instanceof com.mojang.blaze3d.opengl.GlTexture
                 && GL.getCapabilities().OpenGL33 && RenderSystem.getProjectionMatrixBuffer() != null && RenderSystem.getShaderFog() != null;
-        if (active && Carbon.IRIS.active()) Carbon.RENDERER.drawIrisShadows();
         frame = Minecraft.getInstance().gui.getGuiTicks();
         instances = drawCalls = 0;
         if (active && !Carbon.IRIS.active() && program == 0) {
@@ -82,29 +80,28 @@ public final class GenericItemRenderer {
             GpuItemBatch batch = meshes.get(key);
             if (batch == null) {
                 if (meshes.size() >= 256 || meshBytes >= 67108864) return false;
-                ItemStackRenderState state = new ItemStackRenderState();
-                var layer = state.newLayer();
-                layer.prepareQuadList().addAll(submit.quads());
-                for (int tint : submit.tintLayers()) layer.tintLayers().add(tint);
-                layer.setFoilType(submit.foilType());
                 try {
-                    batch = new GpuItemBatch(new ItemStack(Items.STONE), state, Carbon.RENDERER, false, submit);
+                    batch = new GpuItemBatch(submit);
                     meshes.put(key, batch);
                     meshBytes += batch.meshBytes;
-                } catch (RuntimeException ignored) { return false; }
+                } catch (RuntimeException ignored) {
+                    return false;
+                }
             }
             if (batch.count >= 65536) return false;
-            batch.add(submit.pose().pose(), submit.pose().normal(), 0, 0, false, submit.lightCoords(), false, 0, 0, 0);
+            batch.add(submit.pose().pose(), submit.pose().normal(), submit.lightCoords());
             batch.lastFrame = frame;
-            instances++; totalInstances++;
+            instances++;
+            totalInstances++;
             return true;
-        } finally { Carbon.IRIS.restore(captured); }
+        } finally {
+            Carbon.IRIS.restore(captured);
+        }
     }
 
     public void flush() {
         if (active && instances != 0) {
             if (Carbon.IRIS.active()) {
-                var zero = new org.joml.Vector3f();
                 for (GpuItemBatch batch : meshes.values()) if (batch.count != 0) {
                     Carbon.SODIUM.mark(batch.sprites);
                     batch.upload();
@@ -112,14 +109,18 @@ public final class GenericItemRenderer {
                         var type = pass == 0 ? mesh.type : ItemFeatureRenderer.getFoilRenderType(mesh.type, true);
                         if (pass == 0 || !Carbon.IRIS.shadowPass()) {
                             Carbon.IRIS.draw(type, mesh.vertices, mesh.vertexBuffer, mesh.indexBuffer, mesh.format, mesh.indices,
-                                    batch.count, batch.instanceBuffer, 0, zero, 0, 0, batch.center, batch.halfSize);
-                            drawCalls++; totalDraws++;
+                                    batch.count, 1, null, batch.instanceBuffer);
+                            drawCalls++;
+                            totalDraws++;
                         }
                     }
                 }
             } else try (GpuFrame gpu = new GpuFrame(framebuffer, true); MemoryStack memory = MemoryStack.stackPush()) {
                 var scissor = RenderSystem.getScissorStateForRenderTypeDraws();
-                if (scissor.enabled()) { glEnable(GL_SCISSOR_TEST); glScissor(scissor.x(), scissor.y(), scissor.width(), scissor.height()); }
+                if (scissor.enabled()) {
+                    glEnable(GL_SCISSOR_TEST);
+                    glScissor(scissor.x(), scissor.y(), scissor.width(), scissor.height());
+                }
                 glUseProgram(program);
                 glUniformMatrix4fv(glGetUniformLocation(program, "View"), false, RenderSystem.getModelViewMatrix().get(memory.mallocFloat(16)));
                 glUniform3f(glGetUniformLocation(program, "Camera"), 0, 0, 0);
@@ -144,9 +145,10 @@ public final class GenericItemRenderer {
                             for (var mesh : batch.meshes) {
                                 if (mesh.cull) glEnable(GL_CULL_FACE); else glDisable(GL_CULL_FACE);
                                 gpu.bindTexture(0, pass == 0 ? mesh.texture : ItemFeatureRenderer.ENCHANTED_GLINT_ITEM);
-                                mesh.bind();
+                                glBindVertexArray(mesh.vao);
                                 glDrawElementsInstanced(GL_TRIANGLES, mesh.indices, GL_UNSIGNED_INT, 0, batch.count);
-                                drawCalls++; totalDraws++;
+                                drawCalls++;
+                                totalDraws++;
                             }
                         }
                         glDisable(GL_BLEND);
@@ -156,6 +158,10 @@ public final class GenericItemRenderer {
                 }
             }
         }
+    }
+
+    public String statistics() {
+        return String.format(Locale.ROOT, "%d model submissions, %d instanced draws", instances, drawCalls);
     }
 
     public void invalidate() {

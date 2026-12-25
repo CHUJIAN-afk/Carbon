@@ -8,11 +8,14 @@ version="${version}"
 displayName="Carbon（碳）"
 authors="FirstSight"
 logoFile="assets/carbon/icon.png"
-description='''GPU instancing for standard item submissions, dropped-item animation, glint, shadows and optional visual physics.'''
+description='''Caches item geometry and batches visible drops using the poses supplied by their renderers. Supports item physics mods, team-colored outlines, enchantment glint and shadows.'''
 displayTest="IGNORE_ALL_VERSION"
 
 [[mixins]]
 config="carbon.mixins.json"
+
+[[mixins]]
+config="carbon.itemphysic.mixins.json"
 
 [[dependencies.carbon]]
 modId="neoforge"
