@@ -5,6 +5,7 @@
   "plugin": "first.carbon.compat.ItemPhysicPlugin",
   "compatibilityLevel": "JAVA_25",
   "client": [
-    "ItemPhysicRendererMixin"
+    "ItemPhysicRendererMixin",
+    "PhysicsModRendererMixin"
   ]
 }

@@ -19,6 +19,8 @@ import net.minecraft.client.resources.model.geometry.BakedQuad;
 import net.minecraft.resources.Identifier;
 import net.minecraft.util.RandomSource;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.phys.AABB;
+import net.neoforged.neoforge.client.extensions.common.IClientItemExtensions;
 import org.lwjgl.system.MemoryUtil;
 
 import java.lang.reflect.Proxy;
@@ -37,38 +39,91 @@ final class GpuDroppedItemBatch implements AutoCloseable {
     final List<Mesh> meshes = new ArrayList<>();
     final List<TextureAtlasSprite> sprites = new ArrayList<>();
     final float[] copyOffsets = new float[15];
+    final IClientItemExtensions extensions;
+    final int mode; // -1 = pose, 0 = vanilla entity, 1 = ItemPhysic, 2 = Physics Mod
     final int copies;
+    final boolean gui3d;
+    final boolean usesBlockLight;
+    final float vanillaBaseY;
+    final float physicsPivotY;
     final float spreadX, spreadY, spreadZ, spacing;
     final boolean foil;
     final boolean outline;
-    final int instanceStride = 92;
+    final int instanceStride;
     final int instanceBuffer;
     long meshBytes;
-    int count, capacity, lastFrame;
+    int count, retainedCount, capacity, lastFrame;
     boolean closed;
     private ByteBuffer data, previous;
     private int gpuCapacity, uploadedCount;
+    private boolean dirty;
 
     @SuppressWarnings("unchecked")
-    GpuDroppedItemBatch(ItemStack stack, ItemStackRenderState state, ItemBatchRenderer renderer, int seed, int copies,
+    GpuDroppedItemBatch(ItemStack stack, ItemStackRenderState state, ItemBatchRenderer renderer, int mode, int seed, int copies,
                         float spreadX, float spreadY, float spreadZ, float spacing, boolean outline) {
         this.stack = stack.copy();
-        this.model = List.copyOf(((ItemBatchRenderer.ItemStateAccess) state).imo$identity());
+        var stateAccess = (ItemBatchRenderer.ItemStateAccess) state;
+        this.model = List.copyOf(stateAccess.imo$identity());
+        this.mode = mode;
         this.copies = copies;
         this.spreadX = spreadX;
         this.spreadY = spreadY;
         this.spreadZ = spreadZ;
         this.spacing = spacing;
         this.outline = outline;
+        AABB bounds = state.getModelBoundingBox();
+        float depth = (float) bounds.getZsize();
+        gui3d = depth > 0.0625f;
+        usesBlockLight = state.usesBlockLight();
+        vanillaBaseY = -(float) bounds.minY + 0.0625f;
+        var scale = stateAccess.carbon$firstTransform().scale();
+        physicsPivotY = scale.y();
+        extensions = IClientItemExtensions.of(stack);
+        instanceStride = mode < 0 ? 92 : 36;
         RandomSource random = RandomSource.create(seed);
-        boolean spread = spreadX != 0 || spreadY != 0 || spreadZ != 0;
-        for (int copy = 0; copy < copies; copy++) {
-            int offset = copy * 3;
-            copyOffsets[offset + 2] = copy * spacing;
-            if (spread && copy > 0) {
-                copyOffsets[offset] = (random.nextFloat() * 2 - 1) * spreadX;
-                copyOffsets[offset + 1] = (random.nextFloat() * 2 - 1) * spreadY;
-                if (spreadZ != 0) copyOffsets[offset + 2] = (random.nextFloat() * 2 - 1) * spreadZ;
+        if (mode == 2) {
+            if (gui3d) {
+                copyOffsets[1] = -0.145f;
+            } else {
+                for (int copy = 0; copy < copies; copy++) {
+                    copyOffsets[copy * 3 + 2] = (copy - (copies - 1)) * 0.05f;
+                }
+            }
+        } else if (mode == 1) {
+            float baseZ = usesBlockLight ? 0 : -0.09375f * (copies - 1) * 0.5f;
+            for (int copy = 0; copy < copies; copy++) {
+                int offset = copy * 3;
+                if (!usesBlockLight) {
+                    copyOffsets[offset + 2] = baseZ + copy * 0.09375f * scale.z();
+                } else if (copy > 0) {
+                    copyOffsets[offset] = (random.nextFloat() * 2 - 1) * scale.x();
+                    copyOffsets[offset + 1] = (random.nextFloat() * 2 - 1) * scale.y();
+                    copyOffsets[offset + 2] = (random.nextFloat() * 2 - 1) * scale.z();
+                }
+            }
+        } else if (mode == 0) {
+            float step = gui3d || copies == 1 ? 0 : depth * 1.5f;
+            float baseZ = gui3d || copies == 1 ? 0 : -0.5f * (copies - 1) * step;
+            boolean spread = spreadX != 0 || spreadY != 0 || spreadZ != 0;
+            for (int copy = 0; copy < copies; copy++) {
+                int offset = copy * 3;
+                copyOffsets[offset + 2] = baseZ + copy * step;
+                if (spread && copy > 0) {
+                    copyOffsets[offset] = (random.nextFloat() * 2 - 1) * spreadX;
+                    copyOffsets[offset + 1] = (random.nextFloat() * 2 - 1) * spreadY;
+                    if (spreadZ != 0) copyOffsets[offset + 2] = (random.nextFloat() * 2 - 1) * spreadZ;
+                }
+            }
+        } else {
+            boolean spread = spreadX != 0 || spreadY != 0 || spreadZ != 0;
+            for (int copy = 0; copy < copies; copy++) {
+                int offset = copy * 3;
+                copyOffsets[offset + 2] = copy * spacing;
+                if (spread && copy > 0) {
+                    copyOffsets[offset] = (random.nextFloat() * 2 - 1) * spreadX;
+                    copyOffsets[offset + 1] = (random.nextFloat() * 2 - 1) * spreadY;
+                    if (spreadZ != 0) copyOffsets[offset + 2] = (random.nextFloat() * 2 - 1) * spreadZ;
+                }
             }
         }
         instanceBuffer = glGenBuffers();
@@ -142,20 +197,41 @@ final class GpuDroppedItemBatch implements AutoCloseable {
         }
     }
 
-    void add(PoseStack.Pose pose, int light, int color) {
+    private void ensureCapacity() {
         if (count == capacity) {
             capacity = Math.max(64, capacity * 2);
             data = data == null ? MemoryUtil.memAlloc(capacity * instanceStride) : MemoryUtil.memRealloc(data, capacity * instanceStride);
             previous = previous == null ? MemoryUtil.memAlloc(capacity * instanceStride) : MemoryUtil.memRealloc(previous, capacity * instanceStride);
         }
+    }
+
+    void add(PoseStack.Pose pose, int light, int color) {
+        ensureCapacity();
         int offset = count++ * instanceStride;
         pose.pose().get4x3(offset, data);
         pose.normal().get(offset + 48, data);
         data.putInt(offset + 84, light);
         data.putInt(offset + 88, color & 0xFFFFFF);
+        dirty = true;
+    }
+
+    void addEntity(float x, float y, float z, float p0, float p1, float p2, float p3, int light, int color) {
+        ensureCapacity();
+        long address = MemoryUtil.memAddress(data) + (long) count++ * instanceStride;
+        MemoryUtil.memPutFloat(address, x);
+        MemoryUtil.memPutFloat(address + 4, y);
+        MemoryUtil.memPutFloat(address + 8, z);
+        MemoryUtil.memPutFloat(address + 12, p0);
+        MemoryUtil.memPutFloat(address + 16, p1);
+        MemoryUtil.memPutFloat(address + 20, p2);
+        MemoryUtil.memPutFloat(address + 24, p3);
+        MemoryUtil.memPutInt(address + 28, light);
+        MemoryUtil.memPutInt(address + 32, color & 0xFFFFFF);
+        dirty = true;
     }
 
     long upload() {
+        if (!dirty && count == uploadedCount && gpuCapacity >= capacity) return 0;
         glBindBuffer(GL_ARRAY_BUFFER, instanceBuffer);
         int bytes = count * instanceStride;
         int first = 0;
@@ -172,6 +248,7 @@ final class GpuDroppedItemBatch implements AutoCloseable {
             while (last - first >= 8 && data.getLong(last - 8) == previous.getLong(last - 8)) last -= 8;
         }
         uploadedCount = count;
+        dirty = false;
         if (first < last) {
             glBufferSubData(GL_ARRAY_BUFFER, first, data.slice(first, last - first));
             MemoryUtil.memCopy(MemoryUtil.memAddress(data) + first, MemoryUtil.memAddress(previous) + first, last - first);
@@ -235,13 +312,24 @@ final class GpuDroppedItemBatch implements AutoCloseable {
                 MemoryUtil.memFree(elements);
             }
             glBindBuffer(GL_ARRAY_BUFFER, instanceBuffer);
-            for (int column = 0; column < 4; column++) glVertexAttribPointer(6 + column, 3, GL_FLOAT, false, instanceStride, column * 12L);
-            for (int column = 0; column < 3; column++) glVertexAttribPointer(10 + column, 3, GL_FLOAT, false, instanceStride, 48 + column * 12L);
-            glVertexAttribIPointer(13, 2, GL_UNSIGNED_SHORT, instanceStride, 84);
-            glVertexAttribIPointer(14, 1, GL_UNSIGNED_INT, instanceStride, 88);
-            for (int attribute = 6; attribute < 15; attribute++) {
-                glEnableVertexAttribArray(attribute);
-                glVertexAttribDivisor(attribute, copies);
+            if (mode < 0) {
+                for (int column = 0; column < 4; column++) glVertexAttribPointer(6 + column, 3, GL_FLOAT, false, instanceStride, column * 12L);
+                for (int column = 0; column < 3; column++) glVertexAttribPointer(10 + column, 3, GL_FLOAT, false, instanceStride, 48 + column * 12L);
+                glVertexAttribIPointer(13, 2, GL_UNSIGNED_SHORT, instanceStride, 84);
+                glVertexAttribIPointer(14, 1, GL_UNSIGNED_INT, instanceStride, 88);
+                for (int attribute = 6; attribute < 15; attribute++) {
+                    glEnableVertexAttribArray(attribute);
+                    glVertexAttribDivisor(attribute, copies);
+                }
+            } else {
+                glVertexAttribPointer(6, 3, GL_FLOAT, false, instanceStride, 0);
+                glVertexAttribPointer(7, 4, GL_FLOAT, false, instanceStride, 12);
+                glVertexAttribIPointer(8, 2, GL_UNSIGNED_SHORT, instanceStride, 28);
+                glVertexAttribIPointer(9, 1, GL_UNSIGNED_INT, instanceStride, 32);
+                for (int attribute = 6; attribute < 10; attribute++) {
+                    glEnableVertexAttribArray(attribute);
+                    glVertexAttribDivisor(attribute, copies);
+                }
             }
         }
 

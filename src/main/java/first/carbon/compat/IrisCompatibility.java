@@ -175,7 +175,19 @@ public final class IrisCompatibility {
 
     public void draw(RenderType type, GpuBuffer vertices, int vertexBuffer, int indexBuffer, VertexFormat format, int indices,
                      int count, int copies, float[] offsets, int instanceBuffer) {
-        int mode = offsets == null ? 0 : 1;
+        draw(type, vertices, vertexBuffer, indexBuffer, format, indices, count, copies, offsets, instanceBuffer, -1, false, null, 0, 0);
+    }
+
+    public void drawEntity(RenderType type, GpuBuffer vertices, int vertexBuffer, int indexBuffer, VertexFormat format, int indices,
+                           int count, int copies, float[] offsets, int instanceBuffer, int entityMode, boolean gui3d,
+                           Vector3f camera, float clock, float scaleY) {
+        draw(type, vertices, vertexBuffer, indexBuffer, format, indices, count, copies, offsets, instanceBuffer, entityMode, gui3d, camera, clock, scaleY);
+    }
+
+    private void draw(RenderType type, GpuBuffer vertices, int vertexBuffer, int indexBuffer, VertexFormat format, int indices,
+                      int count, int copies, float[] offsets, int instanceBuffer, int entityMode, boolean gui3d,
+                      Vector3f camera, float clock, float scaleY) {
+        int mode = entityMode >= 0 ? 2 : offsets == null ? 0 : 1;
         RenderSetup setup = ((RenderTypeAccess) type).carbon$setup();
         var transforms = RenderSystem.getDynamicUniforms().writeTransform(RenderSystem.getModelViewMatrix(), new Vector4f(1), new Vector3f(), ((RenderSetupAccess) (Object) setup).carbon$textureTransform().getMatrix());
         var target = type.outputTarget().getRenderTarget();
@@ -184,7 +196,7 @@ public final class IrisCompatibility {
         var autoIndices = RenderSystem.getSequentialBuffer(VertexFormat.Mode.QUADS);
         var elements = autoIndices.getBuffer(indices);
         var textures = setup.getTextures();
-        current = new Draw(vertexBuffer, indexBuffer, format, indices, count, copies, offsets, instanceBuffer, mode);
+        current = new Draw(vertexBuffer, indexBuffer, format, indices, count, copies, offsets, instanceBuffer, mode, entityMode, gui3d, camera, clock, scaleY);
         try (var pass = RenderSystem.getDevice().createCommandEncoder().createRenderPass(() -> "Carbon Iris items", color, OptionalInt.empty(), depth, OptionalDouble.empty())) {
             pass.setPipeline(type.pipeline());
             RenderSystem.bindDefaultUniforms(pass);
@@ -228,6 +240,13 @@ public final class IrisCompatibility {
                     if (draw.offsets != null) {
                         glUniform1i(program.copies, draw.copies);
                         glUniform3fv(program.offsets, draw.offsets);
+                    }
+                    if (draw.entityMode >= 0) {
+                        glUniform1i(program.entityMode, draw.entityMode);
+                        glUniform1i(program.gui3d, draw.gui3d ? 1 : 0);
+                        glUniform3f(program.camera, draw.camera.x, draw.camera.y, draw.camera.z);
+                        glUniform1f(program.clock, draw.clock);
+                        glUniform1f(program.scaleY, draw.scaleY);
                     }
                     int vertexArray = program.vaos.get(draw.vertexBuffer);
                     if (vertexArray == 0) {
@@ -303,10 +322,10 @@ public final class IrisCompatibility {
     public interface RenderSetupAccess { net.minecraft.client.renderer.rendertype.TextureTransform carbon$textureTransform(); }
     private record Stage(int type, String text) { }
     private record Draw(int vertexBuffer, int indexBuffer, VertexFormat format, int indices, int count, int copies, float[] offsets,
-                        int instanceBuffer, int mode) { }
+                        int instanceBuffer, int mode, int entityMode, boolean gui3d, Vector3f camera, float clock, float scaleY) { }
 
     private static final class Program implements AutoCloseable {
-        private final int id, binding, copies, offsets;
+        private final int id, binding, copies, offsets, entityMode, gui3d, camera, clock, scaleY;
         private final List<Uniform> uniforms = new ArrayList<>();
         private final Int2IntOpenHashMap vaos = new Int2IntOpenHashMap();
 
@@ -416,6 +435,11 @@ public final class IrisCompatibility {
             } finally { if (vertex != 0) glDeleteShader(vertex); }
             copies = glGetUniformLocation(id, "carbonCopies");
             offsets = glGetUniformLocation(id, "carbonOffsets[0]");
+            entityMode = glGetUniformLocation(id, "carbonEntityMode");
+            gui3d = glGetUniformLocation(id, "carbonGui3d");
+            camera = glGetUniformLocation(id, "carbonCamera");
+            clock = glGetUniformLocation(id, "carbonClock");
+            scaleY = glGetUniformLocation(id, "carbonScaleY");
         }
 
         @Override

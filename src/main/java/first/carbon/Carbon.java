@@ -29,6 +29,7 @@ import static net.minecraft.commands.Commands.literal;
 public final class Carbon {
     public static final first.carbon.compat.IrisCompatibility IRIS = new first.carbon.compat.IrisCompatibility();
     public static final first.carbon.compat.SodiumCompatibility SODIUM = new first.carbon.compat.SodiumCompatibility();
+    public static final first.carbon.compat.ItemPhysicsCompatibility PHYSICS = new first.carbon.compat.ItemPhysicsCompatibility();
     public static final first.carbon.client.GenericItemRenderer GENERIC = new first.carbon.client.GenericItemRenderer();
     public static final first.carbon.client.GenericShadowRenderer SHADOWS = new first.carbon.client.GenericShadowRenderer();
     public static final ItemBatchRenderer RENDERER = new ItemBatchRenderer();
@@ -49,16 +50,19 @@ public final class Carbon {
         modBus.addListener((AddClientReloadListenersEvent event) -> event.addListener(Identifier.fromNamespaceAndPath("carbon", "meshes"),
                 (ResourceManagerReloadListener) manager -> {
                     IRIS.invalidate();
+                    PHYSICS.clearCache();
                     RENDERER.invalidate();
                     GENERIC.invalidate();
                     SHADOWS.invalidate();
                 }));
         NeoForge.EVENT_BUS.addListener((ClientPlayerNetworkEvent.LoggingOut event) -> {
+            PHYSICS.clearCache();
             RENDERER.invalidate();
             GENERIC.invalidate();
             SHADOWS.invalidate();
         });
         NeoForge.EVENT_BUS.addListener((GameShuttingDownEvent event) -> {
+            PHYSICS.clearCache();
             RENDERER.invalidate();
             GENERIC.invalidate();
             SHADOWS.invalidate();
@@ -71,6 +75,18 @@ public final class Carbon {
                             CONFIG.spec.save();
                             return 1;
                         })))
+                        .then(literal("full").then(argument("enabled", BoolArgumentType.bool()).executes(context -> {
+                            CONFIG.fullDroppedItemBatching.set(BoolArgumentType.getBool(context, "enabled"));
+                            CONFIG.spec.save();
+                            RENDERER.sceneDirty = true;
+                            return 1;
+                        })))
+                        .then(literal("physics").then(argument("enabled", BoolArgumentType.bool()).executes(context -> {
+                            CONFIG.dedicatedItemPhysics.set(BoolArgumentType.getBool(context, "enabled"));
+                            CONFIG.spec.save();
+                            RENDERER.sceneDirty = true;
+                            return 1;
+                        })))
                         .then(literal("stats").executes(context -> {
                             context.getSource().sendSuccess(() -> Component.literal(GENERIC.statistics() + "; " + SHADOWS.statistics() + "; dropped: " + RENDERER.statistics()), false);
                             return 1;
@@ -81,6 +97,8 @@ public final class Carbon {
         public final ModConfigSpec spec;
         public final ModConfigSpec.BooleanValue enabled;
         public final ModConfigSpec.BooleanValue optimizeDroppedItems;
+        public final ModConfigSpec.BooleanValue fullDroppedItemBatching;
+        public final ModConfigSpec.BooleanValue dedicatedItemPhysics;
         public final ModConfigSpec.BooleanValue optimizeGuiItems;
         public final ModConfigSpec.ConfigValue<List<? extends String>> genericDroppedItems;
         public final ModConfigSpec.DoubleValue cacheUpdateBudgetMs;
@@ -88,7 +106,9 @@ public final class Carbon {
         private Settings() {
             ModConfigSpec.Builder builder = new ModConfigSpec.Builder();
             enabled = builder.comment("Cache standard item model geometry and instance matching render submissions.").translation("carbon.configuration.enabled").define("enabled", true);
-            optimizeDroppedItems = builder.comment("Batch visible dropped items with their renderer's actual transforms. Disable to use standard model instancing.").translation("carbon.configuration.optimizeDroppedItems").define("optimizeDroppedItems", true);
+            optimizeDroppedItems = builder.comment("Batch dropped items on the GPU. Disable to keep standard model-submission instancing.").translation("carbon.configuration.optimizeDroppedItems").define("optimizeDroppedItems", true);
+            fullDroppedItemBatching = builder.comment("High-priority takeover ahead of entity count caps, frustum culling, and occlusion culling to reuse GPU scenes across frames. Disable to let upstream culling and limits run first.").translation("carbon.configuration.fullDroppedItemBatching").define("fullDroppedItemBatching", true);
+            dedicatedItemPhysics = builder.comment("Use destructive specialized hooks for ItemPhysic Lite, ItemPhysic, and Physics Mod to move their transforms onto the GPU while preserving their original rendering. Disable to use generic pose capture.").translation("carbon.configuration.dedicatedItemPhysics").define("dedicatedItemPhysics", true);
             optimizeGuiItems = builder.comment("Optimize GUI items. Disabled by default because gains are usually small. Keep per-item draw boundaries; custom buffers and shader packs retain native GUI rendering.").translation("carbon.configuration.optimizeGuiItems").define("optimizeGuiItems", false);
             genericDroppedItems = builder.comment("Items using the standard model path, for example minecraft:stick or examplemod:*.")
                     .translation("carbon.configuration.genericDroppedItems").defineListAllowEmpty("genericDroppedItems", List.<String>of(), () -> "minecraft:stick",

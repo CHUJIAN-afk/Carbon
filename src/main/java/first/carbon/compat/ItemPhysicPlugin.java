@@ -7,10 +7,13 @@ import org.spongepowered.asm.mixin.extensibility.IMixinInfo;
 import java.util.List;
 import java.util.Set;
 
-// 同一套副本处理只注入实际安装的 ItemPhysic 渲染类。
+// 仅在对应物理化模组存在时注入专用钩子。
 public final class ItemPhysicPlugin implements IMixinConfigPlugin {
     @Override
     public boolean shouldApplyMixin(String targetClassName, String mixinClassName) {
+        if (mixinClassName.endsWith("PhysicsModRendererMixin")) {
+            return getClass().getClassLoader().getResource("net/diebuddies/config/ConfigClient.class") != null;
+        }
         return getClass().getClassLoader().getResource(targetClassName.replace('.', '/') + ".class") != null;
     }
 

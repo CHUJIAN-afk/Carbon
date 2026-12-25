@@ -8,10 +8,15 @@ import org.spongepowered.asm.mixin.Unique;
 @Mixin(ItemEntity.class)
 public abstract class ItemEntityCacheMixin implements ItemBatchRenderer.EntityCacheAccess {
     @Unique
-    private final ItemBatchRenderer.EntityCache carbon$cache = new ItemBatchRenderer.EntityCache();
+    private ItemBatchRenderer.EntityCache carbon$cache = new ItemBatchRenderer.EntityCache();
 
     @Override
     public ItemBatchRenderer.EntityCache carbon$cache() {
         return carbon$cache;
+    }
+
+    @Override
+    public void carbon$invalidate() {
+        carbon$cache = new ItemBatchRenderer.EntityCache();
     }
 }

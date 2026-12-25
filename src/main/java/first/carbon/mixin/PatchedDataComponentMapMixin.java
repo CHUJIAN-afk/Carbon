@@ -1,5 +1,7 @@
 package first.carbon.mixin;
 
+import com.mojang.blaze3d.systems.RenderSystem;
+import first.carbon.Carbon;
 import first.carbon.client.ItemBatchRenderer;
 import net.minecraft.core.component.PatchedDataComponentMap;
 import org.spongepowered.asm.mixin.Mixin;
@@ -12,6 +14,18 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 public abstract class PatchedDataComponentMapMixin implements ItemBatchRenderer.ComponentVersion {
     @Unique
     private int imo$version;
+    @Unique
+    private boolean imo$tracked;
+
+    @Override
+    public void imo$track() {
+        imo$tracked = true;
+    }
+
+    @Override
+    public boolean imo$tracked() {
+        return imo$tracked;
+    }
 
     @Override
     public int imo$version() {
@@ -21,5 +35,8 @@ public abstract class PatchedDataComponentMapMixin implements ItemBatchRenderer.
     @Inject(method = "ensureMapOwnership", at = @At("HEAD"))
     private void imo$changed(CallbackInfo ci) {
         imo$version++;
+        if (imo$tracked && RenderSystem.isOnRenderThread()) {
+            Carbon.RENDERER.sceneDirty = true;
+        }
     }
 }

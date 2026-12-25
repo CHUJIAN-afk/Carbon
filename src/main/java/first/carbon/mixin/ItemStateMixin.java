@@ -7,8 +7,10 @@ import net.minecraft.client.renderer.SubmitNodeCollector;
 import net.minecraft.client.renderer.entity.state.ItemEntityRenderState;
 import net.minecraft.client.renderer.item.ItemStackRenderState;
 import net.minecraft.client.renderer.texture.OverlayTexture;
+import net.minecraft.client.resources.model.cuboid.ItemTransform;
 import net.minecraft.world.item.ItemStack;
 import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.Shadow;
 import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
@@ -19,12 +21,25 @@ import java.util.List;
 
 @Mixin(ItemStackRenderState.class)
 public abstract class ItemStateMixin implements ItemBatchRenderer.ItemStateAccess {
+    @Shadow
+    public abstract boolean isEmpty();
+
+    @Shadow
+    private ItemStackRenderState.LayerRenderState firstLayer() {
+        throw new AssertionError();
+    }
+
     @Unique private ItemStack imo$stack = ItemStack.EMPTY;
     @Unique private final List<Object> imo$identity = new ArrayList<>();
 
     @Override public ItemStack imo$stack() { return imo$stack; }
     @Override public void imo$stack(ItemStack stack) { imo$stack = stack; }
     @Override public List<Object> imo$identity() { return imo$identity; }
+
+    @Override
+    public ItemTransform carbon$firstTransform() {
+        return isEmpty() ? ItemTransform.NO_TRANSFORM : ((LayerRenderStateAccessor) (Object) firstLayer()).carbon$itemTransform();
+    }
 
     // 物理模组自行展开副本时，每次调用都携带真实的物品姿态。
     @Inject(method = "submit(Lcom/mojang/blaze3d/vertex/PoseStack;Lnet/minecraft/client/renderer/SubmitNodeCollector;III)V",

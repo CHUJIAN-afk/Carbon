@@ -1,6 +1,7 @@
 package first.carbon.client;
 
 import com.mojang.blaze3d.opengl.GlSampler;
+import com.mojang.blaze3d.opengl.GlStateManager;
 import com.mojang.blaze3d.opengl.GlTexture;
 import com.mojang.blaze3d.pipeline.RenderTarget;
 import com.mojang.blaze3d.systems.RenderSystem;
@@ -137,6 +138,7 @@ final class GpuFrame implements AutoCloseable {
             }
         }
         glBindBuffer(GL_UNIFORM_BUFFER, uniformBuffer);
+        GlStateManager._glUseProgram(program);
         glUseProgram(program);
         glBindVertexArray(vao);
         glBindBuffer(GL_ARRAY_BUFFER, arrayBuffer);

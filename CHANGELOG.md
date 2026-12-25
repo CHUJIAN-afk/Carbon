@@ -1,5 +1,13 @@
 # 更新记录
 
+## 26.1.2.13 — 2026-12-25
+
+- 新增默认开启的 `fullDroppedItemBatching`（全量渲染掉落物）：在 `ClientLevel.entitiesForRendering()` 返回处按帧内状态高优先级接管符合合批条件的掉落物，绕过实体数量限制、视锥剔除与遮挡剔除，并跨帧复用静止场景、GPU 动画、GPU 圆形阴影与发光队伍轮廓；关闭后恢复上游完整筛选流程。不注入 EntityCulling 或 Chloride。
+- 新增默认开启的 `dedicatedItemPhysics`（专用物理化优化）：按需条件注入 ItemPhysic Lite、ItemPhysic 完整版与 Physics Mod 的掉落物渲染入口，跳过原有 CPU 变换、方块偏移查询与副本展开循环，在 GPU 上按原模组逻辑还原落地朝向、滞空翻滚、方块偏移与堆叠副本；关闭后退回通用姿态捕获。
+- 扩展 Iris 实例化桥接（`CARBON_MODE == 2`），使全量渲染与专用物理化路径在光影包下保持一致渲染。
+- 恢复着色器程序时同步经过 `GlStateManager._glUseProgram` 与底层绑定，避免与光影或状态缓存模组的程序绑定状态失步。
+- 新增客户端命令 `/carbon full <bool>` 与 `/carbon physics <bool>`。
+
 ## 26.1.2.12 — 2026-12-25
 
 - 将掉落物实例化移到实体筛选和姿态计算之后。移除 EntityCulling 专用注入、实体列表预收集和跳过可见性检查的选项。遮挡、视锥和实体数量限制按上游实际筛选结果生效。
