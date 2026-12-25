@@ -12,14 +12,9 @@
     "VertexMultiConsumerMixin",
     "LevelRendererMixin",
     "EntityRenderDispatcherMixin",
-    "ClientChunkCacheMixin",
-    "ClientLevelMixin",
-    "EntitySceneMixin",
     "ItemEntityCacheMixin",
-    "EntityCullingCaptureMixin",
-    "EntityCullingVisibilityMixin",
     "ItemEntityRendererMixin",
-    "ItemStackSceneMixin"
+    "OutlineBufferSourceMixin"
   ],
   "injectors": {
     "defaultRequire": 1

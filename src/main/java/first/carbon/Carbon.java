@@ -21,6 +21,8 @@ import net.neoforged.neoforge.common.NeoForge;
 import net.neoforged.neoforge.common.ModConfigSpec;
 import net.neoforged.neoforge.event.GameShuttingDownEvent;
 
+import java.util.List;
+
 import static net.minecraft.commands.Commands.argument;
 import static net.minecraft.commands.Commands.literal;
 
@@ -89,20 +91,19 @@ public final class Carbon {
         public final ModConfigSpec.BooleanValue enabled;
         public final ModConfigSpec.BooleanValue optimizeDroppedItems;
         public final ModConfigSpec.BooleanValue optimizeGuiItems;
-        public final ModConfigSpec.BooleanValue physicalDroppedItems;
-        public final ModConfigSpec.BooleanValue skipVisibilityChecks;
-        public final ModConfigSpec.BooleanValue skipEntityCullingForBatchedItems;
+        public final ModConfigSpec.ConfigValue<List<? extends String>> genericDroppedItems;
         public final ModConfigSpec.DoubleValue cacheUpdateBudgetMs;
 
         private Settings() {
             ModConfigSpec.Builder builder = new ModConfigSpec.Builder();
             enabled = builder.comment("Cache standard item model geometry and instance matching render submissions.").translation("carbon.configuration.enabled").define("enabled", true);
-            optimizeDroppedItems = builder.comment("Take over dropped-item models, spin and scale on the GPU. Disable to preserve other mods' dropped-item rendering and transforms.").translation("carbon.configuration.optimizeDroppedItems").define("optimizeDroppedItems", true);
+            optimizeDroppedItems = builder.comment("Batch visible dropped items with their renderer's actual transforms. Disable to use standard model instancing.").translation("carbon.configuration.optimizeDroppedItems").define("optimizeDroppedItems", true);
             optimizeGuiItems = builder.comment("Optimize GUI items. Disabled by default because gains are usually small. Keep per-item draw boundaries; custom buffers and shader packs retain native GUI rendering.").translation("carbon.configuration.optimizeGuiItems").define("optimizeGuiItems", false);
-            physicalDroppedItems = builder.comment("Visual-only GPU tumbling and resting dropped items; requires optimizeDroppedItems. Does not change collisions, velocity or pickup.").translation("carbon.configuration.physicalDroppedItems").define("physicalDroppedItems", false);
-            skipVisibilityChecks = builder.comment("Skip frustum and Sodium occlusion checks for the dedicated dropped-item pipeline; distance limits still apply.").translation("carbon.configuration.skipVisibilityChecks").define("skipVisibilityChecks", true);
-            skipEntityCullingForBatchedItems = builder.comment("Skip EntityCulling for dropped items batched by Carbon.").translation("carbon.configuration.skipEntityCullingForBatchedItems").define("skipEntityCullingForBatchedItems", true);
-            cacheUpdateBudgetMs = builder.comment("CPU cache update budget per frame in milliseconds. Keep drawing the previous scene until the queue completes. 0 updates immediately; a single item can exceed the budget.").translation("carbon.configuration.cacheUpdateBudgetMs").defineInRange("cacheUpdateBudgetMs", 2.0, 0.0, 20.0);
+            genericDroppedItems = builder.comment("Items using the standard model path, for example minecraft:stick or examplemod:*.")
+                    .translation("carbon.configuration.genericDroppedItems").defineListAllowEmpty("genericDroppedItems", List.<String>of(), () -> "minecraft:stick",
+                            value -> value instanceof String id && id.matches("[a-z0-9_.-]+:([a-z0-9_./-]+|\\*)"));
+            cacheUpdateBudgetMs = builder.comment("Time budget for creating dropped-item meshes per frame in milliseconds. 0 is unlimited.")
+                    .translation("carbon.configuration.cacheUpdateBudgetMs").defineInRange("cacheUpdateBudgetMs", 2.0, 0.0, 20.0);
             spec = builder.build();
         }
     }

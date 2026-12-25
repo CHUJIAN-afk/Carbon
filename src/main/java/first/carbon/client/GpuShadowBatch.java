@@ -39,15 +39,11 @@ final class GpuShadowBatch implements AutoCloseable {
     private final int fogShapeUniform;
     private ByteBuffer data;
     private ByteBuffer previous;
-    private ByteBuffer updateData;
-    int updateCount;
-    private int updateCapacity;
     private int capacity;
     private int gpuCapacity;
     private int uploadedCount;
     private boolean dirty;
     int count;
-    int retainedCount;
     boolean flushed;
 
     GpuShadowBatch(int program) {
@@ -137,19 +133,6 @@ final class GpuShadowBatch implements AutoCloseable {
         }
     }
 
-    void swapUpdate() {
-        ByteBuffer data = this.data;
-        this.data = updateData;
-        updateData = data;
-        int count = this.count;
-        this.count = updateCount;
-        updateCount = count;
-        int capacity = this.capacity;
-        this.capacity = updateCapacity;
-        updateCapacity = capacity;
-        dirty = true;
-    }
-
     long draw(Matrix4f view, Matrix4f projection, Vec3 camera, double originX, double originY, double originZ) {
         long uploaded = 0;
         if (count > 0 && !flushed) {
@@ -204,10 +187,6 @@ final class GpuShadowBatch implements AutoCloseable {
         if (data != null) {
             MemoryUtil.memFree(data);
             data = null;
-        }
-        if (updateData != null) {
-            MemoryUtil.memFree(updateData);
-            updateData = null;
         }
         if (previous != null) {
             MemoryUtil.memFree(previous);

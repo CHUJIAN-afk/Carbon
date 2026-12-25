@@ -9,7 +9,7 @@ import net.minecraft.client.renderer.MultiBufferSource;
 import net.minecraft.client.renderer.RenderType;
 import net.minecraft.client.renderer.ShaderInstance;
 import net.minecraft.world.item.ItemStack;
-import org.joml.Vector3f;
+import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
 import org.lwjgl.opengl.GL;
 import org.lwjgl.system.MemoryStack;
 import org.slf4j.LoggerFactory;
@@ -29,6 +29,7 @@ import static org.lwjgl.opengl.GL43.*;
 // Iris 的格式、通道和着色器适配均集中在此，不注入 Iris 类。
 public final class IrisCompatibility {
     private boolean checked, present, active, blocked;
+    private MethodHandle unwrapSource;
     private MethodHandle packInUse, shadowPass, pipelineGetter, handPass, getEntity, setEntity, getItem, setItem, getBlock, setBlock;
     private Object pipeline;
     private Object settings;
@@ -149,24 +150,30 @@ public final class IrisCompatibility {
         return value;
     }
 
-    public VertexConsumer getBuffer(MultiBufferSource source, RenderType type) {
-        MultiBufferSource original = source;
+    public MultiBufferSource original(MultiBufferSource source) {
+        try {
+            while (source.getClass().getName().equals("net.irisshaders.iris.layer.BufferSourceWrapper")) {
+                if (unwrapSource == null) unwrapSource = MethodHandles.publicLookup().unreflect(source.getClass().getMethod("getOriginal"));
+                source = (MultiBufferSource) unwrapSource.invoke(source);
+            }
+        } catch (Throwable ignored) {
+            return source;
+        }
+        return source;
+    }
+
+    public VertexConsumer getBuffer(MultiBufferSource source, RenderType type, Operation<VertexConsumer> operation) {
         if (active && canInstance()) {
             if (shadowPass() && (type == RenderType.glint() || type == RenderType.glintTranslucent()
-                    || type == RenderType.entityGlint() || type == RenderType.entityGlintDirect())) return source.getBuffer(type);
-            try {
-                while (original.getClass().getName().equals("net.irisshaders.iris.layer.BufferSourceWrapper")) {
-                    original = (MultiBufferSource) original.getClass().getMethod("getOriginal").invoke(original);
-                }
-            } catch (ReflectiveOperationException exception) { original = source; }
-            if (original instanceof MultiBufferSource.BufferSource owner && !owner.getClass().equals(MultiBufferSource.BufferSource.class)) {
+                    || type == RenderType.entityGlint() || type == RenderType.entityGlintDirect())) return operation.call(source, type);
+            if (original(source) instanceof MultiBufferSource.BufferSource owner && !owner.getClass().equals(MultiBufferSource.BufferSource.class)) {
                 Layer layer = layers.computeIfAbsent(owner, key -> new IdentityHashMap<>()).computeIfAbsent(type, key -> new Layer(owner, key));
-                VertexConsumer result = source.getBuffer(layer);
+                VertexConsumer result = operation.call(source, layer);
                 if (result instanceof ItemBatchRenderer.Target target) target.imo$target(owner, layer);
                 return result;
             }
         }
-        return source.getBuffer(type);
+        return operation.call(source, type);
     }
 
     public RenderType unwrap(RenderType type) {
@@ -210,9 +217,9 @@ public final class IrisCompatibility {
         return active && shader != null && shader.getClass().getName().startsWith("net.irisshaders.iris.");
     }
 
-    public void draw(ShaderInstance shader, int mode, int instanceBuffer, int vertexBuffer, int indexBuffer,
-                     VertexFormat format, int indices, int count, Vector3f camera, float clock, float scale,
-                     Vector3f center, Vector3f halfSize, boolean flat) {
+    public void draw(ShaderInstance shader, int instanceBuffer, int vertexBuffer, int indexBuffer,
+                     VertexFormat format, int indices, int count, int copies, float[] offsets) {
+        int mode = offsets == null ? 0 : 1;
         if (!blocked) {
             try (MemoryStack memory = MemoryStack.stackPush()) {
                 long key = (long) shader.getId() << 3 | mode;
@@ -231,12 +238,10 @@ public final class IrisCompatibility {
                     FloatBuffer floats = memory.mallocFloat(16);
                     IntBuffer integers = memory.mallocInt(16);
                     for (Uniform uniform : program.uniforms) uniform.copy(shader.getId(), floats, integers);
-                    glUniform3f(program.camera, camera.x, camera.y, camera.z);
-                    glUniform1f(program.clock, clock);
-                    glUniform1f(program.scale, scale);
-                    glUniform3f(program.center, center.x, center.y, center.z);
-                    glUniform3f(program.halfSize, halfSize.x, halfSize.y, halfSize.z);
-                    glUniform1i(program.flat, flat ? 1 : 0);
+                    if (offsets != null) {
+                        glUniform1i(program.copies, copies);
+                        glUniform3fv(program.offsets, offsets);
+                    }
                     int vao = program.vaos.get(vertexBuffer);
                     if (vao == 0) {
                         vao = glGenVertexArrays();
@@ -269,7 +274,7 @@ public final class IrisCompatibility {
                         glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, indexBuffer);
                     } else glBindVertexArray(vao);
                     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, binding, instanceBuffer);
-                    glDrawElementsInstanced(GL_TRIANGLES, indices, GL_UNSIGNED_INT, 0, count);
+                    glDrawElementsInstanced(GL_TRIANGLES, indices, GL_UNSIGNED_INT, 0, count * copies);
                     draws++;
                 } finally {
                     if (previous != 0 && length > 0) glBindBufferRange(GL_SHADER_STORAGE_BUFFER, binding, previous, offset, length);
@@ -324,7 +329,7 @@ public final class IrisCompatibility {
     }
 
     private static final class Program implements AutoCloseable {
-        private final int id, binding, camera, clock, scale, center, halfSize, flat;
+        private final int id, binding, copies, offsets;
         private final List<Uniform> uniforms = new ArrayList<>();
         private final Int2IntOpenHashMap vaos = new Int2IntOpenHashMap();
 
@@ -419,8 +424,8 @@ public final class IrisCompatibility {
             } catch (Throwable exception) {
                 glDeleteProgram(id);throw exception;
             } finally { if (vertex != 0) glDeleteShader(vertex); }
-            camera = glGetUniformLocation(id, "carbonCamera");clock = glGetUniformLocation(id, "carbonClock");scale = glGetUniformLocation(id, "carbonScale");
-            center = glGetUniformLocation(id, "carbonCenter");halfSize = glGetUniformLocation(id, "carbonHalfSize");flat = glGetUniformLocation(id, "carbonFlat");
+            copies = glGetUniformLocation(id, "carbonCopies");
+            offsets = glGetUniformLocation(id, "carbonOffsets[0]");
         }
 
         @Override
