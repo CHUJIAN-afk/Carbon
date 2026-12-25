@@ -19,6 +19,15 @@ void main() {
     gl_Position = Projection * position;
     texCoord = (Shadow.yz - vec2(x, z)) / (2.0 * Parameters.x) + 0.5;
     float weight = Parameters.w;
+    if (weight <= 0.0) {
+        vec3 itemPosition = vec3(Shadow.y, Parameters.z, Shadow.z) - Camera;
+        float distanceSquared = dot(itemPosition, itemPosition);
+        if (distanceSquared >= 256.0) {
+            gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+            return;
+        }
+        weight = (1.0 - distanceSquared / 256.0) * 0.75;
+    }
     alpha = floor(clamp((weight - Parameters.y * 0.5) * 0.5 * Shadow.w, 0.0, 1.0) * 255.0) / 255.0;
     if (alpha <= 0.0) gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
 }

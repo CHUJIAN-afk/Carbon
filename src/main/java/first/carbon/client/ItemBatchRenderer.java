@@ -220,7 +220,7 @@ public final class ItemBatchRenderer {
                 uploadedBytes += shadows.draw(shadowView, shadowProjection, shadowCamera, originX, originY, originZ);
                 shadowDrawCalls++;
             } finally {
-                glUseProgram(previousProgram);
+                Carbon.IRIS.restoreProgram(previousProgram);
                 glBindVertexArray(vao);
                 glBindBuffer(GL_ARRAY_BUFFER, buffer);
             }
@@ -419,7 +419,7 @@ public final class ItemBatchRenderer {
             } finally {
                 if (shader != null) shader.clear();
                 type.clearRenderState();
-                glUseProgram(previousProgram);
+                Carbon.IRIS.restoreProgram(previousProgram);
                 glBindVertexArray(vao);
                 glBindBuffer(GL_ARRAY_BUFFER, buffer);
             }
@@ -494,6 +494,8 @@ public final class ItemBatchRenderer {
 
     public interface ComponentVersion {
         int imo$version();
+        void imo$track();
+        boolean imo$tracked();
     }
 
     public interface FoilState {

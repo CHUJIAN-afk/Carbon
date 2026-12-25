@@ -14,4 +14,9 @@ public abstract class ItemEntityCacheMixin implements DroppedItemBatchRenderer.E
     public DroppedItemBatchRenderer.EntityCache carbon$cache() {
         return carbon$cache;
     }
+
+    @Override
+    public void carbon$invalidate() {
+        carbon$cache.invalidate();
+    }
 }

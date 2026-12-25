@@ -1,5 +1,6 @@
 package first.carbon.compat;
 
+import com.mojang.blaze3d.platform.GlStateManager;
 import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.blaze3d.vertex.*;
 import first.carbon.Carbon;
@@ -91,6 +92,11 @@ public final class IrisCompatibility {
 
     public boolean active() {
         return active;
+    }
+
+    public void restoreProgram(int program) {
+        GlStateManager._glUseProgram(program);
+        glUseProgram(program);
     }
 
     public boolean canInstance() {
@@ -219,7 +225,19 @@ public final class IrisCompatibility {
 
     public void draw(ShaderInstance shader, int instanceBuffer, int vertexBuffer, int indexBuffer,
                      VertexFormat format, int indices, int count, int copies, float[] offsets) {
-        int mode = offsets == null ? 0 : 1;
+        draw(shader, instanceBuffer, vertexBuffer, indexBuffer, format, indices, count, copies, offsets, -1, false, null, 0, 0);
+    }
+
+    public void drawEntity(ShaderInstance shader, int instanceBuffer, int vertexBuffer, int indexBuffer,
+                           VertexFormat format, int indices, int count, int copies, float[] offsets,
+                           int entityMode, boolean gui3d, org.joml.Vector3f camera, float clock, float scaleY) {
+        draw(shader, instanceBuffer, vertexBuffer, indexBuffer, format, indices, count, copies, offsets, entityMode, gui3d, camera, clock, scaleY);
+    }
+
+    private void draw(ShaderInstance shader, int instanceBuffer, int vertexBuffer, int indexBuffer,
+                      VertexFormat format, int indices, int count, int copies, float[] offsets,
+                      int entityMode, boolean gui3d, org.joml.Vector3f camera, float clock, float scaleY) {
+        int mode = entityMode >= 0 ? 2 : offsets == null ? 0 : 1;
         if (!blocked) {
             try (MemoryStack memory = MemoryStack.stackPush()) {
                 long key = (long) shader.getId() << 3 | mode;
@@ -241,6 +259,13 @@ public final class IrisCompatibility {
                     if (offsets != null) {
                         glUniform1i(program.copies, copies);
                         glUniform3fv(program.offsets, offsets);
+                    }
+                    if (entityMode >= 0) {
+                        glUniform1i(program.entityMode, entityMode);
+                        glUniform1i(program.gui3d, gui3d ? 1 : 0);
+                        glUniform3f(program.camera, camera.x, camera.y, camera.z);
+                        glUniform1f(program.clock, clock);
+                        glUniform1f(program.scaleY, scaleY);
                     }
                     int vao = program.vaos.get(vertexBuffer);
                     if (vao == 0) {
@@ -329,7 +354,7 @@ public final class IrisCompatibility {
     }
 
     private static final class Program implements AutoCloseable {
-        private final int id, binding, copies, offsets;
+        private final int id, binding, copies, offsets, entityMode, gui3d, camera, clock, scaleY;
         private final List<Uniform> uniforms = new ArrayList<>();
         private final Int2IntOpenHashMap vaos = new Int2IntOpenHashMap();
 
@@ -426,6 +451,11 @@ public final class IrisCompatibility {
             } finally { if (vertex != 0) glDeleteShader(vertex); }
             copies = glGetUniformLocation(id, "carbonCopies");
             offsets = glGetUniformLocation(id, "carbonOffsets[0]");
+            entityMode = glGetUniformLocation(id, "carbonEntityMode");
+            gui3d = glGetUniformLocation(id, "carbonGui3d");
+            camera = glGetUniformLocation(id, "carbonCamera");
+            clock = glGetUniformLocation(id, "carbonClock");
+            scaleY = glGetUniformLocation(id, "carbonScaleY");
         }
 
         @Override
