@@ -5,6 +5,8 @@ import net.minecraftforge.common.ForgeConfigSpec;
 import net.minecraftforge.fml.DistExecutor;
 import net.minecraftforge.fml.common.Mod;
 
+import java.util.List;
+
 @Mod("carbon")
 public final class Carbon {
     public static final Settings CONFIG = new Settings();
@@ -21,18 +23,22 @@ public final class Carbon {
 
     public static final class Settings {
         public final ForgeConfigSpec spec;
-        public final ForgeConfigSpec.BooleanValue enabled, optimizeDroppedItems, optimizeGuiItems, physicalDroppedItems, skipVisibilityChecks, skipEntityCullingForBatchedItems;
+        public final ForgeConfigSpec.BooleanValue enabled;
+        public final ForgeConfigSpec.BooleanValue optimizeDroppedItems;
+        public final ForgeConfigSpec.BooleanValue optimizeGuiItems;
+        public final ForgeConfigSpec.ConfigValue<List<? extends String>> genericDroppedItems;
         public final ForgeConfigSpec.DoubleValue cacheUpdateBudgetMs;
 
         private Settings() {
             ForgeConfigSpec.Builder builder = new ForgeConfigSpec.Builder();
-            enabled = builder.translation("carbon.configuration.enabled").define("enabled", true);
-            optimizeDroppedItems = builder.translation("carbon.configuration.optimizeDroppedItems").define("optimizeDroppedItems", true);
+            enabled = builder.comment("Cache standard item model geometry and instance matching render submissions.").translation("carbon.configuration.enabled").define("enabled", true);
+            optimizeDroppedItems = builder.comment("Batch visible dropped items with their renderer's actual transforms. Disable to use standard model instancing.").translation("carbon.configuration.optimizeDroppedItems").define("optimizeDroppedItems", true);
             optimizeGuiItems = builder.comment("Optimize GUI items. Disabled by default because gains are usually small. Keep per-item draw boundaries; custom buffers and shader packs retain native GUI rendering.").translation("carbon.configuration.optimizeGuiItems").define("optimizeGuiItems", false);
-            physicalDroppedItems = builder.translation("carbon.configuration.physicalDroppedItems").define("physicalDroppedItems", false);
-            skipVisibilityChecks = builder.translation("carbon.configuration.skipVisibilityChecks").define("skipVisibilityChecks", true);
-            skipEntityCullingForBatchedItems = builder.comment("Skip EntityCulling for dropped items batched by Carbon.").translation("carbon.configuration.skipEntityCullingForBatchedItems").define("skipEntityCullingForBatchedItems", true);
-            cacheUpdateBudgetMs = builder.comment("CPU cache update budget per frame in milliseconds. 0 updates immediately; a single item can exceed the budget.").translation("carbon.configuration.cacheUpdateBudgetMs").defineInRange("cacheUpdateBudgetMs", 2.0, 0.0, 20.0);
+            genericDroppedItems = builder.comment("Items using the standard model path, for example minecraft:stick or examplemod:*.")
+                    .translation("carbon.configuration.genericDroppedItems").defineListAllowEmpty(List.of("genericDroppedItems"), () -> List.<String>of(),
+                            value -> value instanceof String id && id.matches("[a-z0-9_.-]+:([a-z0-9_./-]+|\\*)"));
+            cacheUpdateBudgetMs = builder.comment("Time budget for creating dropped-item meshes per frame in milliseconds. 0 is unlimited.")
+                    .translation("carbon.configuration.cacheUpdateBudgetMs").defineInRange("cacheUpdateBudgetMs", 2.0, 0.0, 20.0);
             spec = builder.build();
         }
     }

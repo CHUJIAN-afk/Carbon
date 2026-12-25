@@ -1,0 +1,11 @@
+{
+  "required": false,
+  "minVersion": "0.8",
+  "package": "first.carbon.mixin",
+  "plugin": "first.carbon.compat.ItemPhysicPlugin",
+  "compatibilityLevel": "JAVA_17",
+  "client": [
+    "ItemPhysicRendererMixin"
+  ],
+  "refmap": "carbon.refmap.json"
+}

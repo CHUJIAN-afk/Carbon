@@ -2,13 +2,17 @@ package first.carbon.client;
 
 import first.carbon.Carbon;
 import net.minecraft.client.gui.GuiGraphics;
-import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.components.AbstractSliderButton;
+import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.components.CycleButton;
+import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.client.gui.components.Tooltip;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.network.chat.CommonComponents;
 import net.minecraft.network.chat.Component;
+
+import java.util.ArrayList;
+import java.util.List;
 
 public final class ItemConfigScreen extends Screen {
     private final Screen parent;
@@ -20,15 +24,14 @@ public final class ItemConfigScreen extends Screen {
 
     @Override
     protected void init() {
-        var settings = java.util.List.of(Carbon.CONFIG.enabled,
-                Carbon.CONFIG.optimizeDroppedItems, Carbon.CONFIG.optimizeGuiItems, Carbon.CONFIG.physicalDroppedItems, Carbon.CONFIG.skipVisibilityChecks, Carbon.CONFIG.skipEntityCullingForBatchedItems);
-        String[] names = {"enabled", "optimizeDroppedItems", "optimizeGuiItems", "physicalDroppedItems", "skipVisibilityChecks", "skipEntityCullingForBatchedItems"};
+        var settings = List.of(Carbon.CONFIG.enabled, Carbon.CONFIG.optimizeDroppedItems, Carbon.CONFIG.optimizeGuiItems);
+        String[] names = {"enabled", "optimizeDroppedItems", "optimizeGuiItems"};
         for (int i = 0; i < settings.size(); i++) {
             var setting = settings.get(i);
             String key = names[i];
             addRenderableWidget(CycleButton.onOffBuilder(setting.get())
                     .withTooltip(value -> Tooltip.create(Component.translatable("carbon.configuration." + key + ".tooltip")))
-                    .create(width / 2 - 110, height / 2 - 82 + i * 22, 220, 20,
+                    .create(width / 2 - 110, height / 2 - 60 + i * 24, 220, 20,
                             Component.translatable("carbon.configuration." + key), (button, value) -> {
                                 setting.set(value);
                                 Carbon.CONFIG.spec.save();
@@ -36,7 +39,29 @@ public final class ItemConfigScreen extends Screen {
                                 Carbon.Client.DROPPED_RENDERER.invalidate();
                             }));
         }
-        var budget = addRenderableWidget(new AbstractSliderButton(width / 2 - 110, height / 2 + 50, 220, 20,
+        var generic = addRenderableWidget(new EditBox(font, width / 2 - 110, height / 2 + 12, 220, 20,
+                Component.translatable("carbon.configuration.genericDroppedItems")));
+        generic.setMaxLength(1024);
+        generic.setHint(Component.literal("minecraft:stick, examplemod:*"));
+        generic.setTooltip(Tooltip.create(Component.translatable("carbon.configuration.genericDroppedItems.tooltip")));
+        generic.setValue(String.join(", ", Carbon.CONFIG.genericDroppedItems.get()));
+        generic.setResponder(text -> {
+            List<String> entries = new ArrayList<>();
+            boolean valid = true;
+            for (String part : text.split(",")) {
+                String entry = part.trim();
+                if (!entry.isEmpty()) {
+                    if (entry.matches("[a-z0-9_.-]+:([a-z0-9_./-]+|\\*)")) entries.add(entry);
+                    else valid = false;
+                }
+            }
+            if (valid) {
+                Carbon.CONFIG.genericDroppedItems.set(entries);
+                Carbon.CONFIG.spec.save();
+                Carbon.Client.DROPPED_RENDERER.invalidate();
+            }
+        });
+        var budget = addRenderableWidget(new AbstractSliderButton(width / 2 - 110, height / 2 + 36, 220, 20,
                 Component.translatable("carbon.configuration.cacheUpdateBudgetMs").append(": " + Carbon.CONFIG.cacheUpdateBudgetMs.get() + " ms"),
                 Carbon.CONFIG.cacheUpdateBudgetMs.get() / 20) {
             @Override
@@ -52,7 +77,7 @@ public final class ItemConfigScreen extends Screen {
         });
         budget.setTooltip(Tooltip.create(Component.translatable("carbon.configuration.cacheUpdateBudgetMs.tooltip")));
         addRenderableWidget(Button.builder(CommonComponents.GUI_DONE, button -> onClose())
-                .bounds(width / 2 - 110, height / 2 + 74, 220, 20).build());
+                .bounds(width / 2 - 110, height / 2 + 64, 220, 20).build());
     }
 
     @Override

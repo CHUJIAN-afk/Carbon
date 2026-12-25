@@ -52,10 +52,10 @@ public final class ItemBatchRenderer {
     private int frame;
     private boolean failed;
     private int irisGeneration = -1;
-    private final org.joml.Vector3f noTransform = new org.joml.Vector3f();
     private MethodHandle spriteMarker;
     private boolean spriteApiChecked;
     private GpuShadowBatch shadows;
+    private int shadowFrame, shadowTick;
     private final Matrix4f shadowView = new Matrix4f();
     private final Matrix4f shadowProjection = new Matrix4f();
     private Vec3 shadowCamera = Vec3.ZERO;
@@ -69,6 +69,7 @@ public final class ItemBatchRenderer {
     public long modelBytes;
     public int shadowInstances;
     public int shadowDrawCalls;
+    public int reusedShadows;
 
     public void beginFrame() {
         if (irisGeneration != Carbon.Client.IRIS.generation) {
@@ -83,6 +84,7 @@ public final class ItemBatchRenderer {
         modelBytes = 0;
         shadowInstances = 0;
         shadowDrawCalls = 0;
+        reusedShadows = 0;
         world = false;
         if (stacks.size() > 16384) stacks.values().removeIf(cache -> frame - cache.lastFrame > 1);
         if ((frame & 63) == 0) {
@@ -139,6 +141,7 @@ public final class ItemBatchRenderer {
     public void beginWorld(Camera camera, Matrix4f view, Matrix4f projection) {
         if (!failed && Carbon.CONFIG.enabled.get() && !Carbon.Client.IRIS.active() && GL.getCapabilities().OpenGL33) {
             if (shadows == null) {
+                shadowFrame++;
                 int vertex = 0, fragment = 0, linked = 0;
                 try {
                     vertex = compile(GL_VERTEX_SHADER, "shadow.vsh");
@@ -159,6 +162,10 @@ public final class ItemBatchRenderer {
                 }
             }
             if (shadows != null) {
+                int tick = Minecraft.getInstance().gui.getGuiTicks();
+                if (shadowTick != tick || !shadowCamera.equals(camera.getPosition())) shadowFrame++;
+                shadowFrame++;
+                shadowTick = tick;
                 shadowCamera = camera.getPosition();
                 originX = Math.floor(shadowCamera.x / 256) * 256;
                 originY = Math.floor(shadowCamera.y / 256) * 256;
@@ -176,13 +183,29 @@ public final class ItemBatchRenderer {
     public boolean submitShadow(ItemEntity entity, float partialTick, float strength, MultiBufferSource buffers) {
         boolean submitted = false;
         Minecraft minecraft = Minecraft.getInstance();
-        if (world && shadows != null && !shadows.flushed && Carbon.CONFIG.enabled.get()
-                && buffers == minecraft.renderBuffers().bufferSource() && entity.getClass() == ItemEntity.class
-                && minecraft.level.getEntity(entity.getId()) == entity
-                && minecraft.getEntityRenderDispatcher().getRenderer(entity).getClass() == ItemEntityRenderer.class) {
-            shadows.add(entity, partialTick, strength, originX, originY, originZ);
-            shadowInstances = shadows.count;
-            submitted = true;
+        if (world && shadows != null && !shadows.flushed
+                && (buffers == minecraft.renderBuffers().bufferSource() || buffers == minecraft.renderBuffers().outlineBufferSource())
+                && entity.getClass() == ItemEntity.class && !entity.isRemoved()) {
+            var cache = ((DroppedItemBatchRenderer.EntityCacheAccess) entity).carbon$cache();
+            if (cache.lastFrame == Carbon.Client.DROPPED_RENDERER.frame || minecraft.level.getEntity(entity.getId()) == entity
+                    && minecraft.getEntityRenderDispatcher().getRenderer(entity).getClass() == ItemEntityRenderer.class) {
+                // 当前帧仍由原版决定是否画阴影，只有连续占用同一段缓冲的静止物品能复用。
+                boolean stationary = entity.xOld == entity.getX() && entity.yOld == entity.getY() && entity.zOld == entity.getZ();
+                if (stationary && cache.shadowFrame == shadowFrame - 1 && cache.shadowPosition == entity.position()
+                        && cache.shadowIndex == shadows.count && cache.shadowStrength == strength) {
+                    shadows.count += cache.shadowCount;
+                    reusedShadows += cache.shadowCount;
+                } else {
+                    cache.shadowIndex = shadows.count;
+                    shadows.add(entity, partialTick, strength, originX, originY, originZ);
+                    cache.shadowCount = shadows.count - cache.shadowIndex;
+                    cache.shadowStrength = strength;
+                    cache.shadowPosition = stationary ? entity.position() : null;
+                }
+                cache.shadowFrame = shadowFrame;
+                shadowInstances = shadows.count;
+                submitted = true;
+            }
         }
         return submitted;
     }
@@ -381,8 +404,8 @@ public final class ItemBatchRenderer {
                         glBufferData(GL_ARRAY_BUFFER, draw.data.slice(0, draw.count * 128), GL_STREAM_DRAW);
                         uploadedBytes += draw.count * 128L;
                         if (Carbon.Client.IRIS.usesShader(shader)) {
-                            Carbon.Client.IRIS.draw(shader, 0, draw.buffer, draw.batch.vertexBuffer, draw.batch.indexBuffer, draw.batch.format,
-                                    draw.batch.indices, draw.count, noTransform, 0, 0, noTransform, noTransform, false);
+                            Carbon.Client.IRIS.draw(shader, draw.buffer, draw.batch.vertexBuffer, draw.batch.indexBuffer, draw.batch.format,
+                                    draw.batch.indices, draw.count, 1, null);
                         } else {
                             for (int column = 0; column < 4; column++) glVertexAttribPointer(6 + column, 4, GL_FLOAT, false, 128, column * 16L);
                             for (int column = 0; column < 3; column++) glVertexAttribPointer(10 + column, 3, GL_FLOAT, false, 128, 64 + column * 12L);
@@ -426,7 +449,7 @@ public final class ItemBatchRenderer {
     }
 
     public String statistics() {
-        return String.format(Locale.ROOT, "%d model submissions, %d instanced draws, %d shadow instances/%d shadow draws, %d new meshes, %d instance bytes/frame, %d mesh bytes/frame", instances, drawCalls, shadowInstances, shadowDrawCalls, cacheMisses, uploadedBytes, modelBytes);
+        return String.format(Locale.ROOT, "%d model submissions, %d instanced draws, %d shadow instances/%d shadow draws, %d reused shadows, %d new meshes, %d instance bytes/frame, %d mesh bytes/frame", instances, drawCalls, shadowInstances, shadowDrawCalls, reusedShadows, cacheMisses, uploadedBytes, modelBytes);
     }
 
     public void invalidate() {
@@ -472,8 +495,6 @@ public final class ItemBatchRenderer {
 
     public interface ComponentVersion {
         int imo$version();
-        void imo$track();
-        boolean imo$tracked();
     }
 
     public interface FoilState {

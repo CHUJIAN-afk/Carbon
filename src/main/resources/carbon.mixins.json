@@ -11,14 +11,10 @@
     "VertexMultiConsumerMixin",
     "LevelRendererMixin",
     "EntityRenderDispatcherMixin",
-    "ClientChunkCacheMixin",
-    "ClientLevelMixin",
-    "EntitySceneMixin",
     "ItemEntityCacheMixin",
-    "EntityCullingCaptureMixin",
-    "EntityCullingVisibilityMixin",
     "ItemEntityRendererMixin",
     "ItemStackSceneMixin",
+    "OutlineBufferSourceMixin",
     "ShaderInstanceAccessor"
   ],
   "injectors": {

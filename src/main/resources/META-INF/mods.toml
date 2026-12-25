@@ -8,7 +8,7 @@ displayName="Carbon（碳）"
 authors="FirstSight"
 logoFile="assets/carbon/icon.png"
 displayTest="IGNORE_ALL_VERSION"
-description='''GPU instancing for standard item models, dropped-item animation, glint, shadows and optional visual physics.'''
+description='''Caches item geometry and batches visible drops using the poses supplied by their renderers. Supports item physics mods, team-colored outlines, enchantment glint and shadows.'''
 [[dependencies.carbon]]
 modId="forge"
 mandatory=true

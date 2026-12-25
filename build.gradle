@@ -37,6 +37,7 @@ minecraft {
 mixin {
     add sourceSets.main, 'carbon.refmap.json'
     config 'carbon.mixins.json'
+    config 'carbon.itemphysic.mixins.json'
 }
 
 repositories { mavenCentral() }
@@ -63,13 +64,13 @@ tasks.withType(ProcessResources).configureEach {
 tasks.withType(Jar).configureEach { from 'LICENSE' }
 tasks.named('jar', Jar) {
     archiveClassifier = 'slim'
-    manifest.attributes('MixinConfigs': 'carbon.mixins.json')
+    manifest.attributes('MixinConfigs': 'carbon.mixins.json,carbon.itemphysic.mixins.json')
     finalizedBy 'reobfJar'
 }
 
 tasks.named('jarJar', Jar) {
     archiveClassifier = ''
-    manifest.attributes('MixinConfigs': 'carbon.mixins.json')
+    manifest.attributes('MixinConfigs': 'carbon.mixins.json,carbon.itemphysic.mixins.json')
     finalizedBy 'reobfJarJar'
 }
 
